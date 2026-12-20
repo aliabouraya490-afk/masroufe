@@ -1,0 +1,6 @@
+{
+  "name": "ميزان — إدارة المال والعمل",
+  "description": "نظام متطور لإدارة المصاريف الشخصية والميزانية بقاعدة 50/30/20 وتنظيم العمل بمصفوفة أيزنهاور ومؤقت التركيز العميق.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

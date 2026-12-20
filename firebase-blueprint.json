@@ -1,0 +1,464 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User workspace preferences and monthly budget allocation rules without PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["XOF", "SAR", "AED", "EGP", "USD", "EUR", "KWD", "QAR", "JOD", "MAD"]
+        },
+        "monthlyIncomeTarget": {
+          "type": "number"
+        },
+        "needsPct": {
+          "type": "number"
+        },
+        "wantsPct": {
+          "type": "number"
+        },
+        "savingsPct": {
+          "type": "number"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "hasLoadedDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "currency",
+        "monthlyIncomeTarget",
+        "needsPct",
+        "wantsPct",
+        "savingsPct",
+        "theme",
+        "hasLoadedDemo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "A single income or expense financial ledger record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "bucket": {
+          "type": "string",
+          "enum": ["needs", "wants", "savings", "income"]
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "isRecurring": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "walletId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "title",
+        "amount",
+        "category",
+        "bucket",
+        "date",
+        "isRecurring",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "A personal savings or emergency fund target.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["emergency", "investment", "purchase", "travel", "education", "debt"]
+        },
+        "targetAmount": {
+          "type": "number"
+        },
+        "currentAmount": {
+          "type": "number"
+        },
+        "monthlyContribution": {
+          "type": "number"
+        },
+        "deadline": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "category",
+        "targetAmount",
+        "currentAmount",
+        "monthlyContribution",
+        "deadline",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkTask": {
+      "title": "WorkTask",
+      "description": "A work task organized by Eisenhower quadrant with optional revenue value.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "quadrant": {
+          "type": "string",
+          "enum": ["do", "schedule", "delegate", "eliminate"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["todo", "in_progress", "done"]
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "estimatedMinutes": {
+          "type": "number"
+        },
+        "actualMinutes": {
+          "type": "number"
+        },
+        "potentialValue": {
+          "type": "number"
+        },
+        "isTopThree": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "project",
+        "quadrant",
+        "status",
+        "dueDate",
+        "estimatedMinutes",
+        "actualMinutes",
+        "potentialValue",
+        "isTopThree",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FocusSession": {
+      "title": "FocusSession",
+      "description": "Completed Pomodoro or deep work timer session log.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "taskId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "taskTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["pomodoro", "deep", "custom"]
+        },
+        "completedDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "taskId",
+        "taskTitle",
+        "durationMinutes",
+        "mode",
+        "completedDate",
+        "createdAt"
+      ]
+    },
+    "CategoryBudget": {
+      "title": "CategoryBudget",
+      "description": "Monthly spending cap per expense category.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "monthlyLimit": {
+          "type": "number"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": ["needs", "wants", "savings"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "category",
+        "monthlyLimit",
+        "bucket",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WalletAccount": {
+      "title": "WalletAccount",
+      "description": "Cash, bank, or mobile money account balance tracker.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "type": { "type": "string", "enum": ["cash", "bank", "wave", "orange_money", "mtn_momo", "moov_money", "other"] },
+        "initialBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "type", "initialBalance", "createdAt", "updatedAt"]
+    },
+    "WalletTransfer": {
+      "title": "WalletTransfer",
+      "description": "Transfer record between two user wallets with optional fee.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromWalletId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toWalletId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "number" },
+        "fee": { "type": "number" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "fromWalletId", "toWalletId", "amount", "fee", "date", "notes", "createdAt"]
+    },
+    "DebtRecord": {
+      "title": "DebtRecord",
+      "description": "Debt owed by user, owed to user, or rotating tontine commitment.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["owed_by_me", "owed_to_me", "tontine"] },
+        "personName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "monthlyInstallment": { "type": "number" },
+        "dueDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kind", "personName", "title", "totalAmount", "paidAmount", "monthlyInstallment", "dueDate", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserSettings"
+      },
+      "description": "Private workspace settings and 50/30/20 allocation ratios owned solely by userId."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/Transaction"
+      },
+      "description": "User-scoped income and expense ledger entries."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": {
+        "$ref": "#/entities/SavingsGoal"
+      },
+      "description": "User-scoped savings and emergency fund goals."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/WorkTask"
+      },
+      "description": "User-scoped work tasks organized by Eisenhower quadrant."
+    },
+    "/users/{userId}/focusSessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/FocusSession"
+      },
+      "description": "Immutable completed deep work / Pomodoro session logs."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": {
+        "$ref": "#/entities/CategoryBudget"
+      },
+      "description": "User-scoped monthly spending caps by category."
+    },
+    "/users/{userId}/wallets/{walletId}": {
+      "schema": {
+        "$ref": "#/entities/WalletAccount"
+      },
+      "description": "User-scoped cash, bank, and mobile money wallets."
+    },
+    "/users/{userId}/transfers/{transferId}": {
+      "schema": {
+        "$ref": "#/entities/WalletTransfer"
+      },
+      "description": "Immutable wallet-to-wallet transfer logs."
+    },
+    "/users/{userId}/debts/{debtId}": {
+      "schema": {
+        "$ref": "#/entities/DebtRecord"
+      },
+      "description": "User-scoped debts, installments, and tontine records."
+    }
+  }
+}
