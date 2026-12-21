@@ -644,6 +644,88 @@ async function startServer() {
     }
   });
 
+  app.get('/api/whatsapp-status', async (req: Request, res: Response) => {
+    const uid = await verifyFirebaseBearerToken(req);
+    if (!uid) {
+      res.status(401).json({ error: 'UNAUTHORIZED' });
+      return;
+    }
+    const hasMeta = Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID);
+    const hasCallMeBot = Boolean(process.env.CALLMEBOT_API_KEY);
+    if (hasMeta) {
+      res.json({ configured: true, provider: 'meta' });
+    } else if (hasCallMeBot) {
+      res.json({ configured: true, provider: 'callmebot' });
+    } else {
+      res.json({ configured: false, provider: 'none' });
+    }
+  });
+
+  app.post('/api/whatsapp-notify', async (req: Request, res: Response) => {
+    const uid = await verifyFirebaseBearerToken(req);
+    if (!uid) {
+      res.status(401).json({ error: 'UNAUTHORIZED' });
+      return;
+    }
+
+    const body = req.body as { phone?: unknown; message?: unknown };
+    const phone = typeof body.phone === 'string' ? body.phone.replace(/\D+/g, '') : '';
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 2500) : '';
+
+    if (!/^\d{8,15}$/.test(phone) || message.length === 0) {
+      res.status(400).json({ sent: false, reason: 'INVALID_INPUT' });
+      return;
+    }
+
+    const metaToken = process.env.WHATSAPP_ACCESS_TOKEN;
+    const metaPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const callMeBotKey = process.env.CALLMEBOT_API_KEY;
+
+    try {
+      if (metaToken && metaPhoneId) {
+        const resp = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(metaPhoneId)}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${metaToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: phone,
+              type: 'text',
+              text: { body: message },
+            }),
+          }
+        );
+        if (!resp.ok) {
+          res.json({ sent: false, reason: 'META_API_ERROR' });
+          return;
+        }
+        res.json({ sent: true, provider: 'meta' });
+        return;
+      }
+
+      if (callMeBotKey) {
+        const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(
+          `+${phone}`
+        )}&text=${encodeURIComponent(message)}&apikey=${encodeURIComponent(callMeBotKey)}`;
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          res.json({ sent: false, reason: 'CALLMEBOT_ERROR' });
+          return;
+        }
+        res.json({ sent: true, provider: 'callmebot' });
+        return;
+      }
+
+      res.json({ sent: false, reason: 'NOT_CONFIGURED' });
+    } catch {
+      res.json({ sent: false, reason: 'NETWORK_ERROR' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     process.env.DISABLE_HMR = 'true';
     const { createServer: createViteServer } = await import('vite');
@@ -659,10 +741,15 @@ async function startServer() {
           next();
           return;
         }
-        const patched = transformed.code.replace(
-          'transport.connect(createHMRHandler(handleMessage));',
-          '/* HMR WebSocket disabled in preview */'
-        );
+        const patched = transformed.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in preview */'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return; /* HMR send disabled in preview */'
+          );
         res.type('application/javascript').send(patched);
       } catch (err) {
         next(err);

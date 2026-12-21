@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, Circle, Clock, Pencil, Plus, Star, Trash2 } from 'lucide-react';
+import { Banknote, CheckCircle2, Circle, Clock, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import type {
   FocusSession,
   TaskQuadrant,
@@ -21,6 +21,7 @@ interface WorkViewProps {
   onChangeStatus: (taskId: string, status: TaskStatus) => Promise<void>;
   onToggleTopThree: (taskId: string, isTopThree: boolean) => Promise<void>;
   onOpenFocusTimer: (taskId?: string) => void;
+  onCollectTaskIncome: (task: WorkTask) => Promise<void>;
 }
 
 const QUADRANTS: TaskQuadrant[] = ['do', 'schedule', 'delegate', 'eliminate'];
@@ -36,12 +37,26 @@ export function WorkView({
   onChangeStatus,
   onToggleTopThree,
   onOpenFocusTimer,
+  onCollectTaskIncome,
 }: WorkViewProps) {
   const w = UI_COPY.work;
   const cm = UI_COPY.common;
+  const sw = UI_COPY.sideWork;
 
   const [viewMode, setViewMode] = useState<'matrix' | 'list'>('matrix');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'done'>('active');
+  const [confirmCollectId, setConfirmCollectId] = useState<string | null>(null);
+  const [collectingId, setCollectingId] = useState<string | null>(null);
+
+  const handleConfirmCollect = async (task: WorkTask) => {
+    setCollectingId(task.id);
+    try {
+      await onCollectTaskIncome(task);
+      setConfirmCollectId(null);
+    } finally {
+      setCollectingId(null);
+    }
+  };
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
@@ -185,7 +200,8 @@ export function WorkView({
                     {qTasks.map((task) => {
                       const done = task.status === 'done';
                       return (
-                        <li key={task.id} className="py-3 flex items-start gap-2.5">
+                        <li key={task.id} className="py-3 space-y-2">
+                          <div className="flex items-start gap-2.5">
                           <button
                             type="button"
                             onClick={() => onChangeStatus(task.id, done ? 'todo' : 'done')}
@@ -235,6 +251,23 @@ export function WorkView({
                           </div>
 
                           <div className="flex items-center gap-0.5 shrink-0">
+                            {task.potentialValue > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmCollectId((prev) => (prev === task.id ? null : task.id))
+                                }
+                                title={sw.collectBtn[lang]}
+                                aria-label={sw.collectBtn[lang]}
+                                className={`p-1.5 rounded-md cursor-pointer ${
+                                  confirmCollectId === task.id
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                }`}
+                              >
+                                <Banknote className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onToggleTopThree(task.id, !task.isTopThree)}
@@ -270,6 +303,34 @@ export function WorkView({
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
+                          </div>
+                          {confirmCollectId === task.id && (
+                            <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="text-emerald-900 dark:text-emerald-200 font-medium">
+                                {sw.collectConfirm[lang]}{' '}
+                                <span className="font-mono-nums font-bold">
+                                  (+{formatMoney(task.potentialValue, settings.currency)})
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={collectingId === task.id}
+                                  onClick={() => void handleConfirmCollect(task)}
+                                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold cursor-pointer"
+                                >
+                                  {collectingId === task.id ? cm.saving[lang] : sw.submitBtn[lang]}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCollectId(null)}
+                                  className="px-2 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 cursor-pointer"
+                                >
+                                  {cm.cancel[lang]}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </li>
                       );
                     })}
@@ -336,6 +397,19 @@ export function WorkView({
                         </td>
                         <td className="px-6 py-3.5 text-end whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            {task.potentialValue > 0 && (
+                              <button
+                                type="button"
+                                disabled={collectingId === task.id}
+                                onClick={() => void handleConfirmCollect(task)}
+                                title={sw.collectBtn[lang]}
+                                aria-label={sw.collectBtn[lang]}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70 hover:bg-emerald-100 cursor-pointer"
+                              >
+                                <Banknote className="w-3.5 h-3.5" />
+                                {collectingId === task.id ? cm.saving[lang] : sw.badge[lang]}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onOpenFocusTimer(task.id)}

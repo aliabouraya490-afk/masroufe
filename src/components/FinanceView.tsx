@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
   LIMITS,
   type BudgetBucket,
   type BudgetSpace,
@@ -118,6 +119,7 @@ export function FinanceView({
   const sp = UI_COPY.spaces;
   const cv = UI_COPY.converter;
   const vc = UI_COPY.voice;
+  const sw = UI_COPY.sideWork;
   const dir = LANG_META[lang].dir;
 
   const currentMonth = getCurrentMonthPrefix();
@@ -145,12 +147,24 @@ export function FinanceView({
   const [typeFilter, setTypeFilter] = useState<'all' | 'income' | 'expense'>('all');
   const [bucketFilter, setBucketFilter] = useState<'all' | BudgetBucket>('all');
 
+  const [quickMode, setQuickMode] = useState<'expense' | 'sideWork'>('expense');
   const [quickTitle, setQuickTitle] = useState('');
   const [quickAmount, setQuickAmount] = useState('');
   const [quickCategory, setQuickCategory] = useState<string>(EXPENSE_CATEGORIES[1]);
   const [quickWalletId, setQuickWalletId] = useState<string>('');
   const [quickSpace, setQuickSpace] = useState<BudgetSpace>('personal');
   const [quickSaving, setQuickSaving] = useState(false);
+
+  const switchQuickMode = (mode: 'expense' | 'sideWork') => {
+    setQuickMode(mode);
+    if (mode === 'sideWork') {
+      setQuickCategory(INCOME_CATEGORIES[1]);
+      setQuickSpace('work');
+    } else {
+      setQuickCategory(EXPENSE_CATEGORIES[1]);
+      setQuickSpace(activeSpace === 'all' ? 'personal' : activeSpace);
+    }
+  };
 
   const [showFx, setShowFx] = useState(false);
   const [fxCurrency, setFxCurrency] = useState<ForeignCurrencyCode>('EUR');
@@ -295,14 +309,28 @@ export function FinanceView({
   const periodIncome = periodTx
     .filter((t) => t.type === 'income')
     .reduce((s, t) => s + t.amount, 0);
+  const salaryIncome = periodTx
+    .filter((t) => t.type === 'income' && t.category === 'راتب شهري')
+    .reduce((s, t) => s + t.amount, 0);
+  const extraWorkIncome = periodTx
+    .filter((t) => t.type === 'income' && t.category !== 'راتب شهري')
+    .reduce((s, t) => s + t.amount, 0);
   const periodExpenses = periodTx
     .filter((t) => t.type === 'expense' && t.bucket !== 'savings')
     .reduce((s, t) => s + t.amount, 0);
   const periodSavings = periodTx
     .filter((t) => t.type === 'expense' && t.bucket === 'savings')
     .reduce((s, t) => s + t.amount, 0);
-  const referenceBase = periodIncome > 0 ? periodIncome : settings.monthlyIncomeTarget || 1;
-  const remainingCash = referenceBase - periodExpenses - periodSavings;
+  const baseMonthly =
+    salaryIncome > 0
+      ? salaryIncome
+      : selectedMonth === 'all'
+        ? 0
+        : settings.monthlyIncomeTarget || 0;
+  const totalAvailableIncome =
+    activeSpace === 'all' ? baseMonthly + extraWorkIncome : periodIncome;
+  const referenceBase = totalAvailableIncome > 0 ? totalAvailableIncome : 1;
+  const remainingCash = totalAvailableIncome - periodExpenses - periodSavings;
 
   const bucketActuals = useMemo(() => {
     const needs = periodTx
@@ -485,12 +513,13 @@ export function FinanceView({
         showFx && Number(fxAmount) > 0 && fxCurrency !== settings.currency
           ? `≈ ${fxAmount} ${fxCurrency}`
           : '';
+      const isSideWork = quickMode === 'sideWork';
       await onQuickAdd({
-        type: 'expense',
+        type: isSideWork ? 'income' : 'expense',
         title: quickTitle.trim(),
         amount: num,
         category: quickCategory,
-        bucket: inferBucket(quickCategory),
+        bucket: isSideWork ? 'income' : inferBucket(quickCategory),
         date: activeDay,
         isRecurring: false,
         notes: fxNote,
@@ -618,12 +647,49 @@ export function FinanceView({
 
       <form
         onSubmit={handleQuickSubmit}
-        className="rounded-2xl border border-teal-200/80 dark:border-teal-800/60 bg-gradient-to-br from-teal-50/70 via-white to-indigo-50/50 dark:from-teal-950/35 dark:via-slate-900 dark:to-indigo-950/30 p-5 shadow-sm space-y-3.5"
+        className={`rounded-2xl border p-5 shadow-sm space-y-3.5 transition-colors ${
+          quickMode === 'sideWork'
+            ? 'border-emerald-300/90 dark:border-emerald-700/70 bg-gradient-to-br from-emerald-50/85 via-white to-teal-50/60 dark:from-emerald-950/40 dark:via-slate-900 dark:to-teal-950/30'
+            : 'border-teal-200/80 dark:border-teal-800/60 bg-gradient-to-br from-teal-50/70 via-white to-indigo-50/50 dark:from-teal-950/35 dark:via-slate-900 dark:to-indigo-950/30'
+        }`}
       >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/60 dark:border-slate-800/60">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/80 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => switchQuickMode('expense')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                quickMode === 'expense'
+                  ? 'bg-slate-900 text-white dark:bg-teal-700 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {sw.expenseMode[lang]}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuickMode('sideWork')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                quickMode === 'sideWork'
+                  ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs'
+                  : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+              }`}
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              {sw.sideWorkMode[lang]}
+            </button>
+          </div>
+          {quickMode === 'sideWork' && (
+            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              + {sw.autoAddedBadge[lang]}
+            </span>
+          )}
+        </div>
+
         <div className="flex flex-col lg:flex-row items-stretch lg:items-end gap-3 flex-wrap">
           <div className="flex-1 min-w-[190px]">
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              {f.quickLabel[lang]}
+              {quickMode === 'sideWork' ? sw.titleLabel[lang] : f.quickLabel[lang]}
               {activeDay !== todayISO && (
                 <span className="ms-2 font-mono-nums text-teal-700 dark:text-teal-400">
                   ({formatArabicDate(activeDay, lang)})
@@ -635,14 +701,14 @@ export function FinanceView({
               value={quickTitle}
               onChange={(e) => setQuickTitle(e.target.value)}
               maxLength={LIMITS.TX_TITLE_MAX}
-              placeholder={f.quickPlaceholder[lang]}
+              placeholder={quickMode === 'sideWork' ? sw.titlePlaceholder[lang] : f.quickPlaceholder[lang]}
               required
               className="w-full px-3.5 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
             />
           </div>
           <div className="w-full sm:w-36">
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              {f.amountLabel[lang]} ({settings.currency})
+              {quickMode === 'sideWork' ? sw.amountLabel[lang] : f.amountLabel[lang]} ({settings.currency})
             </label>
             <input
               type="number"
@@ -664,7 +730,7 @@ export function FinanceView({
               onChange={(e) => setQuickCategory(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600"
             >
-              {EXPENSE_CATEGORIES.map((cat) => (
+              {(quickMode === 'sideWork' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES).map((cat) => (
                 <option key={cat} value={cat}>
                   {translateCategory(cat, lang)}
                 </option>
@@ -745,14 +811,34 @@ export function FinanceView({
               {cv.toggle[lang]}
             </button>
           </div>
-          <button
-            type="submit"
-            disabled={quickSaving}
-            className="inline-flex items-center justify-center gap-1.5 px-5 py-2 text-sm font-semibold rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            {quickSaving ? cm.saving[lang] : f.addExpenseBtn[lang]}
-          </button>
+          <div className="flex items-center gap-2">
+            {quickMode === 'expense' && (
+              <button
+                type="button"
+                onClick={() => switchQuickMode('sideWork')}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Briefcase className="w-4 h-4" />
+                {sw.quickBtn[lang]}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={quickSaving}
+              className={`inline-flex items-center justify-center gap-1.5 px-5 py-2 text-sm font-semibold rounded-xl disabled:opacity-60 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                quickMode === 'sideWork'
+                  ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700'
+                  : 'bg-teal-700 hover:bg-teal-800'
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              {quickSaving
+                ? cm.saving[lang]
+                : quickMode === 'sideWork'
+                  ? sw.submitBtn[lang]
+                  : f.addExpenseBtn[lang]}
+            </button>
+          </div>
         </div>
 
         {showFx && (
@@ -1170,9 +1256,16 @@ export function FinanceView({
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
               {fc.title[lang]}
             </h3>
-            <span className="text-sm font-semibold text-indigo-700 dark:text-indigo-300 font-mono-nums">
-              {fc.daysLeft[lang]}: {forecast.daysLeft} {fc.dayUnit[lang]}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              {extraWorkIncome > 0 && (
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 font-mono-nums">
+                  {sw.monthlyTotal[lang]}: +{formatMoney(extraWorkIncome, settings.currency)}
+                </span>
+              )}
+              <span className="text-sm font-semibold text-indigo-700 dark:text-indigo-300 font-mono-nums">
+                {fc.daysLeft[lang]}: {forecast.daysLeft} {fc.dayUnit[lang]}
+              </span>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white p-5 shadow-md shadow-teal-700/15">
@@ -1270,7 +1363,12 @@ export function FinanceView({
               }`}
             >
               {formatMoney(remainingCash, settings.currency)}
-            </span>{' '}
+            </span>
+            {activeSpace === 'all' && extraWorkIncome > 0 && (
+              <span className="ms-2 font-mono-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                (+{formatMoney(extraWorkIncome, settings.currency)} {sw.badge[lang]})
+              </span>
+            )}{' '}
             ·{' '}
             <button
               type="button"
@@ -1767,6 +1865,11 @@ export function FinanceView({
                           <td className="px-6 py-3.5 min-w-[180px]">
                             <p className="font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
                               <span>{tx.title}</span>
+                              {tx.type === 'income' && tx.category !== 'راتب شهري' && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-semibold bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                                  + {sw.badge[lang]}
+                                </span>
+                              )}
                               {activeSpace === 'all' && renderSpaceBadge(tx.space)}
                               {tx.isRecurring && (
                                 <span className="text-xs font-normal text-slate-400">
@@ -1852,6 +1955,11 @@ export function FinanceView({
                       <td className="px-6 py-3.5">
                         <p className="font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
                           <span>{tx.title}</span>
+                          {tx.type === 'income' && tx.category !== 'راتب شهري' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-semibold bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                              + {sw.badge[lang]}
+                            </span>
+                          )}
                           {activeSpace === 'all' && renderSpaceBadge(tx.space)}
                           {tx.isRecurring && (
                             <span className="text-xs font-normal text-slate-400">

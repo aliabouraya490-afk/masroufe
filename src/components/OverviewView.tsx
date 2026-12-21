@@ -16,6 +16,7 @@ import {
   Info,
   Plus,
   Sparkles,
+  Wallet,
 } from 'lucide-react';
 import type {
   AppView,
@@ -77,12 +78,25 @@ export function OverviewView({
   const monthPrefix = getCurrentMonthPrefix();
   const monthTx = transactions.filter((t) => t.date.startsWith(monthPrefix));
   const income = monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+  const salaryIncome = monthTx
+    .filter((t) => t.type === 'income' && t.category === 'راتب شهري')
+    .reduce((s, t) => s + t.amount, 0);
+  const sideWorkIncome = monthTx
+    .filter((t) => t.type === 'income' && t.category !== 'راتب شهري')
+    .reduce((s, t) => s + t.amount, 0);
   const actualSpending = monthTx
     .filter((t) => t.type === 'expense' && t.bucket !== 'savings')
     .reduce((s, t) => s + t.amount, 0);
   const savingsDeposits = monthTx
     .filter((t) => t.type === 'expense' && t.bucket === 'savings')
     .reduce((s, t) => s + t.amount, 0);
+  const baseMonthly = salaryIncome > 0 ? salaryIncome : settings.monthlyIncomeTarget || 0;
+  const totalAvailableIncome = baseMonthly + sideWorkIncome;
+  const remainingCash = totalAvailableIncome - actualSpending - savingsDeposits;
+  const now = new Date();
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const daysLeft = Math.max(1, daysInMonth - Math.max(1, now.getDate()) + 1);
+  const safeDaily = remainingCash > 0 ? remainingCash / daysLeft : 0;
   const netCash = income - actualSpending;
   const savingsRate = income > 0 ? Math.min(100, (savingsDeposits / income) * 100) : 0;
 
@@ -162,6 +176,61 @@ export function OverviewView({
         </section>
       )}
 
+      <section
+        className={`rounded-2xl border p-6 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-5 ${
+          remainingCash < 0
+            ? 'bg-gradient-to-br from-rose-600 via-red-600 to-orange-700 border-rose-400/40 text-white shadow-rose-900/20'
+            : 'bg-gradient-to-br from-emerald-700 via-teal-700 to-slate-900 border-emerald-400/30 text-white shadow-teal-900/20'
+        }`}
+      >
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-white/85">
+            <Wallet className="w-4 h-4 shrink-0" />
+            <span>{o.remainingTitle[lang]}</span>
+          </div>
+          <p className="font-mono-nums text-3xl sm:text-4xl font-bold tracking-tight text-white">
+            {formatMoney(remainingCash, settings.currency)}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/85 font-mono-nums">
+            <span>
+              {o.baseBudget[lang]}: {formatMoney(baseMonthly, settings.currency)}
+            </span>
+            {sideWorkIncome > 0 && (
+              <span className="text-emerald-200 font-semibold">
+                + {UI_COPY.sideWork.badge[lang]}: {formatMoney(sideWorkIncome, settings.currency)}
+              </span>
+            )}
+            <span>
+              − {o.spentLabel[lang]}: {formatMoney(actualSpending, settings.currency)}
+            </span>
+            {savingsDeposits > 0 && (
+              <span>
+                − {o.savingsLabel[lang]}: {formatMoney(savingsDeposits, settings.currency)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-4 lg:gap-6 shrink-0">
+          <div className="rounded-xl bg-white/10 border border-white/15 px-4 py-3">
+            <p className="text-[11px] font-medium text-white/80 mb-0.5">
+              {o.safeDailyLabel[lang]}
+            </p>
+            <p className="font-mono-nums text-xl font-bold text-white">
+              {formatMoney(safeDaily, settings.currency)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('finance')}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white text-teal-900 hover:bg-teal-50 text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {o.manageExpenses[lang]}
+            <ArrowUpRight className="w-4 h-4" />
+          </button>
+        </div>
+      </section>
+
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="rounded-2xl bg-gradient-to-br from-teal-700 via-emerald-700 to-indigo-800 text-white p-6 shadow-lg shadow-teal-900/15">
           <p className="text-xs font-medium text-teal-100 mb-2">{o.netCash[lang]}</p>
@@ -170,6 +239,11 @@ export function OverviewView({
           </p>
           <p className="text-xs text-teal-100/90 mt-2">
             {o.incomeLabel[lang]}: <span className="font-mono-nums font-semibold">{formatMoney(income, settings.currency)}</span>
+            {sideWorkIncome > 0 && (
+              <span className="block text-[11px] text-emerald-200 font-mono-nums mt-0.5">
+                {UI_COPY.sideWork.badge[lang]}: +{formatMoney(sideWorkIncome, settings.currency)}
+              </span>
+            )}
           </p>
         </div>
 

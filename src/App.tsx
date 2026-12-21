@@ -20,6 +20,7 @@ import {
 } from 'firebase/firestore';
 import {
   BarChart3,
+  Bell,
   BookOpen,
   Briefcase,
   CalendarDays,
@@ -30,6 +31,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageCircle,
   Moon,
   Plus,
   Settings,
@@ -135,6 +137,7 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { FocusTimerModal } from './components/FocusTimerModal';
 import { PrivacyLockScreen } from './components/PrivacyLockScreen';
 import { PrivacySettingsModal } from './components/PrivacySettingsModal';
+import { WhatsAppAlertsModal } from './components/WhatsAppAlertsModal';
 import type { MizanBackupPayload } from './lib/encryptedBackup';
 import {
   clearLockConfig,
@@ -142,6 +145,23 @@ import {
   saveLockConfig,
   type PrivacyLockConfig,
 } from './lib/privacyLock';
+import {
+  buildEventMessage,
+  buildFullSummaryMessage,
+  buildWaMeUrl,
+  DEFAULT_WHATSAPP_CONFIG,
+  fetchWhatsAppServerStatus,
+  isValidWhatsAppPhone,
+  loadWhatsAppConfig,
+  loadWhatsAppLog,
+  saveWhatsAppConfig,
+  saveWhatsAppLog,
+  sendWhatsAppViaServer,
+  type WhatsAppAlertItem,
+  type WhatsAppAlertsConfig,
+  type WhatsAppEventKey,
+  type WhatsAppServerStatus,
+} from './lib/whatsappAlerts';
 
 const APP_ICON_URL = '/src/assets/images/mizan_app_icon_1797682989609.jpg';
 const AMBIENT_BG_URL = '/src/assets/images/app_ambient_bg_1797682989949.jpg';
@@ -194,12 +214,20 @@ function MizanApp() {
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
   const [smsOpen, setSmsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [waModalOpen, setWaModalOpen] = useState(false);
+  const [waConfig, setWaConfig] = useState<WhatsAppAlertsConfig>(DEFAULT_WHATSAPP_CONFIG);
+  const [waAlerts, setWaAlerts] = useState<WhatsAppAlertItem[]>([]);
+  const [waServerStatus, setWaServerStatus] = useState<WhatsAppServerStatus>({
+    configured: false,
+    provider: 'none',
+  });
   const [lockConfig, setLockConfig] = useState<PrivacyLockConfig | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const [focusInitialTaskId, setFocusInitialTaskId] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [toastWaUrl, setToastWaUrl] = useState<string | null>(null);
 
   const dir = LANG_META[lang].dir;
 
@@ -217,11 +245,21 @@ function MizanApp() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, waUrl?: string | null) => {
     setToast(msg);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
+    setToastWaUrl(waUrl ?? null);
+    window.setTimeout(
+      () => {
+        setToast((prev) => {
+          if (prev === msg) {
+            setToastWaUrl(null);
+            return null;
+          }
+          return prev;
+        });
+      },
+      waUrl ? 6500 : 3200
+    );
   };
 
   useEffect(() => {
@@ -263,12 +301,156 @@ function MizanApp() {
     if (!uid) {
       setLockConfig(null);
       setIsLocked(false);
+      setWaConfig(DEFAULT_WHATSAPP_CONFIG);
+      setWaAlerts([]);
+      setWaServerStatus({ configured: false, provider: 'none' });
       return;
     }
     const cfg = loadLockConfig(uid);
     setLockConfig(cfg);
     setIsLocked(cfg.enabled);
-  }, [uid]);
+    setWaConfig(loadWhatsAppConfig(uid));
+    setWaAlerts(loadWhatsAppLog(uid));
+    if (user) {
+      void user
+        .getIdToken()
+        .then((tok) => fetchWhatsAppServerStatus(tok))
+        .then((status) => setWaServerStatus(status))
+        .catch(() => setWaServerStatus({ configured: false, provider: 'none' }));
+    }
+  }, [uid, user]);
+
+  const computeCurrentBalanceSnapshot = () => {
+    const monthPrefix = getCurrentMonthPrefix();
+    const todayISO = getOffsetDateISO(0);
+    const monthTx = transactions.filter((t) => t.date.startsWith(monthPrefix));
+    const salaryIncome = monthTx
+      .filter((t) => t.type === 'income' && t.category === 'راتب شهري')
+      .reduce((s, t) => s + t.amount, 0);
+    const sideWorkIncome = monthTx
+      .filter((t) => t.type === 'income' && t.category !== 'راتب شهري')
+      .reduce((s, t) => s + t.amount, 0);
+    const monthExpense = monthTx
+      .filter((t) => t.type === 'expense' && t.bucket !== 'savings')
+      .reduce((s, t) => s + t.amount, 0);
+    const monthSavings = monthTx
+      .filter((t) => t.type === 'expense' && t.bucket === 'savings')
+      .reduce((s, t) => s + t.amount, 0);
+    const baseMonthly =
+      salaryIncome > 0 ? salaryIncome : settings?.monthlyIncomeTarget || 0;
+    const remainingCash = baseMonthly + sideWorkIncome - monthExpense - monthSavings;
+    const todayIncome = monthTx
+      .filter((t) => t.date === todayISO && t.type === 'income')
+      .reduce((s, t) => s + t.amount, 0);
+    const todayExpense = monthTx
+      .filter((t) => t.date === todayISO && t.type === 'expense')
+      .reduce((s, t) => s + t.amount, 0);
+    return {
+      baseMonthly,
+      sideWorkIncome,
+      monthExpense,
+      monthSavings,
+      remainingCash,
+      todayIncome,
+      todayExpense,
+    };
+  };
+
+  const handleSaveWaConfig = (next: WhatsAppAlertsConfig) => {
+    setWaConfig(next);
+    if (uid) saveWhatsAppConfig(uid, next);
+  };
+
+  const handleMarkWaRead = () => {
+    setWaAlerts((prev) => {
+      const next = prev.map((a) => ({ ...a, read: true }));
+      if (uid) saveWhatsAppLog(uid, next);
+      return next;
+    });
+  };
+
+  const handleClearWaLog = () => {
+    setWaAlerts([]);
+    if (uid) saveWhatsAppLog(uid, []);
+  };
+
+  const handleSendWaAutoNow = async (phone: string, message: string): Promise<boolean> => {
+    if (!user) return false;
+    const idToken = await user.getIdToken();
+    const res = await sendWhatsAppViaServer(idToken, phone, message);
+    return Boolean(res.sent);
+  };
+
+  const triggerWhatsAppAlert = (params: {
+    event: WhatsAppEventKey;
+    eventLabel: string;
+    details: string;
+    amount?: number;
+    isPositive?: boolean;
+    deltaRemaining?: number;
+  }): string | null => {
+    if (!uid || !waConfig.enabled || !waConfig.events[params.event]) return null;
+    if (!isValidWhatsAppPhone(waConfig.fullPhone)) return null;
+
+    const snap = computeCurrentBalanceSnapshot();
+    const nextRemaining = snap.remainingCash + (params.deltaRemaining ?? 0);
+    const currency: CurrencyCode = settings?.currency ?? 'XOF';
+    const message = buildEventMessage({
+      lang,
+      eventLabel: params.eventLabel,
+      details: params.details,
+      amount: params.amount,
+      isPositive: params.isPositive,
+      remainingCash: nextRemaining,
+      currency,
+    });
+
+    const alertId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const newItem: WhatsAppAlertItem = {
+      id: alertId,
+      event: params.event,
+      title: params.eventLabel,
+      message,
+      createdAt: new Date().toISOString(),
+      read: false,
+      delivery: 'ready',
+    };
+
+    setWaAlerts((prev) => {
+      const next = [newItem, ...prev].slice(0, 40);
+      saveWhatsAppLog(uid, next);
+      return next;
+    });
+
+    if (waServerStatus.configured && user) {
+      void user
+        .getIdToken()
+        .then((tok) => sendWhatsAppViaServer(tok, waConfig.fullPhone, message))
+        .then((res) => {
+          setWaAlerts((prev) => {
+            const next = prev.map((a) =>
+              a.id === alertId
+                ? { ...a, delivery: res.sent ? ('sent' as const) : ('failed' as const) }
+                : a
+            );
+            saveWhatsAppLog(uid, next);
+            return next;
+          });
+        })
+        .catch(() => {
+          setWaAlerts((prev) => {
+            const next = prev.map((a) =>
+              a.id === alertId ? { ...a, delivery: 'failed' as const } : a
+            );
+            saveWhatsAppLog(uid, next);
+            return next;
+          });
+        });
+      return null;
+    }
+
+    return waConfig.promptAfterAction ? buildWaMeUrl(waConfig.fullPhone, message) : null;
+  };
 
   useEffect(() => {
     if (!lockConfig?.enabled || !lockConfig.lockOnHide) return;
@@ -622,23 +804,107 @@ function MizanApp() {
     if (!uid) return;
     if (editingId) {
       await updateTransaction(uid, editingId, input);
-      showToast(lang === 'en' ? 'Transaction updated.' : lang === 'fr' ? 'Opération mise à jour.' : 'تم تحديث الحركة.');
+      const waUrl = triggerWhatsAppAlert({
+        event: input.type === 'income' ? 'income' : 'expense',
+        eventLabel: lang === 'en' ? 'Updated Entry' : lang === 'fr' ? 'Opération modifiée' : 'تعديل حركة مالية',
+        details: input.title,
+        amount: input.amount,
+        isPositive: input.type === 'income',
+      });
+      showToast(
+        lang === 'en' ? 'Transaction updated.' : lang === 'fr' ? 'Opération mise à jour.' : 'تم تحديث الحركة.',
+        waUrl
+      );
     } else {
       await createTransaction(uid, input);
-      showToast(lang === 'en' ? 'Transaction added.' : lang === 'fr' ? 'Opération ajoutée.' : 'تم تسجيل المصروف بنجاح.');
+      const isSideWork = input.type === 'income' && input.category !== 'راتب شهري';
+      const deltaRemaining = input.type === 'income' ? input.amount : -input.amount;
+      const waUrl = triggerWhatsAppAlert({
+        event: input.type === 'income' ? 'income' : 'expense',
+        eventLabel: isSideWork
+          ? UI_COPY.sideWork.badge[lang]
+          : input.type === 'income'
+            ? lang === 'en' ? 'New Income' : lang === 'fr' ? 'Nouveau revenu' : 'دخل جديد'
+            : lang === 'en' ? 'New Expense' : lang === 'fr' ? 'Nouvelle dépense' : 'مصروف جديد',
+        details: input.title,
+        amount: input.amount,
+        isPositive: input.type === 'income',
+        deltaRemaining,
+      });
+
+      if (input.type === 'expense') {
+        const cap = budgets.find((b) => b.category === input.category);
+        if (cap && cap.monthlyLimit > 0) {
+          const monthPrefix = getCurrentMonthPrefix();
+          const spentSoFar = transactions
+            .filter(
+              (t) =>
+                t.date.startsWith(monthPrefix) &&
+                t.type === 'expense' &&
+                t.category === input.category
+            )
+            .reduce((s, t) => s + t.amount, 0);
+          const nextSpent = spentSoFar + input.amount;
+          const pct = Math.round((nextSpent / cap.monthlyLimit) * 100);
+          if (pct >= 80) {
+            triggerWhatsAppAlert({
+              event: 'budget',
+              eventLabel:
+                pct > 100
+                  ? lang === 'en' ? 'Budget Exceeded' : lang === 'fr' ? 'Budget dépassé' : 'تجاوز سقف الفئة'
+                  : lang === 'en' ? 'Budget Near Limit' : lang === 'fr' ? 'Plafond proche' : 'اقتراب من سقف الفئة',
+              details: `${input.category} (${pct}%)`,
+              amount: nextSpent,
+              isPositive: false,
+              deltaRemaining,
+            });
+          }
+        }
+      }
+
+      if (isSideWork) {
+        showToast(UI_COPY.sideWork.addedToast[lang], waUrl);
+      } else if (input.type === 'income') {
+        showToast(
+          lang === 'en' ? 'Income added.' : lang === 'fr' ? 'Revenu ajouté.' : 'تم تسجيل الدخل وإضافته للمتبقي.',
+          waUrl
+        );
+      } else {
+        showToast(
+          lang === 'en' ? 'Transaction added.' : lang === 'fr' ? 'Opération ajoutée.' : 'تم تسجيل المصروف بنجاح.',
+          waUrl
+        );
+      }
     }
   };
 
   const handleDeleteTransaction = async (txId: string) => {
     if (!uid) return;
+    const target = transactions.find((t) => t.id === txId);
     await deleteTransaction(uid, txId);
-    showToast(lang === 'en' ? 'Transaction deleted.' : lang === 'fr' ? 'Opération supprimée.' : 'تم حذف الحركة.');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'delete',
+      eventLabel: lang === 'en' ? 'Entry Deleted' : lang === 'fr' ? 'Opération supprimée' : 'حذف حركة',
+      details: target ? target.title : txId,
+      amount: target?.amount,
+      isPositive: target ? target.type === 'expense' : undefined,
+      deltaRemaining: target ? (target.type === 'income' ? -target.amount : target.amount) : 0,
+    });
+    showToast(
+      lang === 'en' ? 'Transaction deleted.' : lang === 'fr' ? 'Opération supprimée.' : 'تم حذف الحركة.',
+      waUrl
+    );
   };
 
-  const handleDeleteDayTransactions = async (_dateISO: string, txIds: string[]) => {
+  const handleDeleteDayTransactions = async (dateISO: string, txIds: string[]) => {
     if (!uid || txIds.length === 0) return;
     await deleteTransactionsBatch(uid, txIds);
-    showToast(UI_COPY.daily.deletedToast[lang]);
+    const waUrl = triggerWhatsAppAlert({
+      event: 'delete',
+      eventLabel: lang === 'en' ? 'Day Cleared' : lang === 'fr' ? 'Journée supprimée' : 'حذف سجل يوم',
+      details: `${dateISO} (${txIds.length})`,
+    });
+    showToast(UI_COPY.daily.deletedToast[lang], waUrl);
   };
 
   const handleUpsertBudget = async (
@@ -661,7 +927,17 @@ function MizanApp() {
   const handleCreateWallet = async (input: WalletInput) => {
     if (!uid) return;
     await createWallet(uid, input);
-    showToast(lang === 'en' ? 'Wallet added.' : lang === 'fr' ? 'Portefeuille ajouté.' : 'تمت إضافة المحفظة.');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'wallet',
+      eventLabel: lang === 'en' ? 'Wallet Added' : lang === 'fr' ? 'Portefeuille ajouté' : 'إضافة محفظة',
+      details: input.name,
+      amount: input.initialBalance,
+      isPositive: true,
+    });
+    showToast(
+      lang === 'en' ? 'Wallet added.' : lang === 'fr' ? 'Portefeuille ajouté.' : 'تمت إضافة المحفظة.',
+      waUrl
+    );
   };
 
   const handleUpdateWallet = async (walletId: string, input: WalletInput) => {
@@ -679,7 +955,17 @@ function MizanApp() {
   const handleCreateTransfer = async (input: TransferInput) => {
     if (!uid) return;
     await createTransfer(uid, input);
-    showToast(lang === 'en' ? 'Transfer recorded.' : lang === 'fr' ? 'Transfert enregistré.' : 'تم تسجيل التحويل بين المحافظ.');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'transfer',
+      eventLabel: lang === 'en' ? 'Wallet Transfer' : lang === 'fr' ? 'Transfert' : 'تحويل بين المحافظ',
+      details: input.notes || `${input.fromWalletId} → ${input.toWalletId}`,
+      amount: input.amount,
+      isPositive: true,
+    });
+    showToast(
+      lang === 'en' ? 'Transfer recorded.' : lang === 'fr' ? 'Transfert enregistré.' : 'تم تسجيل التحويل بين المحافظ.',
+      waUrl
+    );
   };
 
   const handleDeleteTransfer = async (transferId: string) => {
@@ -691,7 +977,17 @@ function MizanApp() {
   const handleCreateDebt = async (input: DebtInput) => {
     if (!uid) return;
     await createDebt(uid, input);
-    showToast(lang === 'en' ? 'Record added.' : lang === 'fr' ? 'Enregistrement ajouté.' : 'تمت إضافة السجل بنجاح.');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'debt',
+      eventLabel: lang === 'en' ? 'Debt Record Added' : lang === 'fr' ? 'Dette ajoutée' : 'إضافة دين أو قسط',
+      details: input.personName,
+      amount: input.totalAmount,
+      isPositive: input.kind === 'owed_to_me',
+    });
+    showToast(
+      lang === 'en' ? 'Record added.' : lang === 'fr' ? 'Enregistrement ajouté.' : 'تمت إضافة السجل بنجاح.',
+      waUrl
+    );
   };
 
   const handleUpdateDebt = async (debtId: string, input: DebtInput) => {
@@ -702,8 +998,20 @@ function MizanApp() {
 
   const handleRecordDebtPayment = async (debtId: string, newPaidAmount: number) => {
     if (!uid) return;
+    const debt = debts.find((d) => d.id === debtId);
+    const paidDelta = debt ? Math.max(0, newPaidAmount - debt.paidAmount) : newPaidAmount;
     await recordDebtPayment(uid, debtId, newPaidAmount);
-    showToast(lang === 'en' ? 'Payment logged.' : lang === 'fr' ? 'Paiement enregistré.' : 'تم تسجيل الدفعة بنجاح.');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'debt',
+      eventLabel: lang === 'en' ? 'Debt Payment Logged' : lang === 'fr' ? 'Paiement enregistré' : 'تسجيل دفعة دين',
+      details: debt ? debt.personName : debtId,
+      amount: paidDelta,
+      isPositive: debt?.kind === 'owed_to_me',
+    });
+    showToast(
+      lang === 'en' ? 'Payment logged.' : lang === 'fr' ? 'Paiement enregistré.' : 'تم تسجيل الدفعة بنجاح.',
+      waUrl
+    );
   };
 
   const handleDeleteDebt = async (debtId: string) => {
@@ -718,14 +1026,33 @@ function MizanApp() {
       await updateGoal(uid, editingId, input);
     } else {
       await createGoal(uid, input);
+      triggerWhatsAppAlert({
+        event: 'goal',
+        eventLabel: lang === 'en' ? 'New Savings Goal' : lang === 'fr' ? 'Nouvel objectif' : 'هدف ادخار جديد',
+        details: input.title,
+        amount: input.targetAmount,
+        isPositive: true,
+      });
     }
     showToast(lang === 'en' ? 'Goal saved.' : lang === 'fr' ? 'Objectif enregistré.' : 'تم حفظ الهدف.');
   };
 
   const handleContributeGoal = async (goalId: string, newCurrentAmount: number) => {
     if (!uid) return;
+    const goal = goals.find((g) => g.id === goalId);
+    const delta = goal ? Math.max(0, newCurrentAmount - goal.currentAmount) : newCurrentAmount;
     await contributeToGoal(uid, goalId, newCurrentAmount);
-    showToast(lang === 'en' ? 'Deposit added.' : lang === 'fr' ? 'Dépôt ajouté.' : 'تمت إضافة المبلغ.');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'goal',
+      eventLabel: lang === 'en' ? 'Goal Deposit' : lang === 'fr' ? 'Dépôt objectif' : 'إيداع في هدف ادخار',
+      details: goal ? goal.title : goalId,
+      amount: delta,
+      isPositive: true,
+    });
+    showToast(
+      lang === 'en' ? 'Deposit added.' : lang === 'fr' ? 'Dépôt ajouté.' : 'تمت إضافة المبلغ.',
+      waUrl
+    );
   };
 
   const handleDeleteGoal = async (goalId: string) => {
@@ -758,6 +1085,33 @@ function MizanApp() {
     if (!uid) return;
     await deleteTask(uid, taskId);
     showToast(lang === 'en' ? 'Task deleted.' : lang === 'fr' ? 'Tâche supprimée.' : 'تم حذف المهمة.');
+  };
+
+  const handleCollectTaskIncome = async (task: WorkTask) => {
+    if (!uid || !task.potentialValue || task.potentialValue <= 0) return;
+    await createTransaction(uid, {
+      type: 'income',
+      title: task.title,
+      amount: task.potentialValue,
+      category: 'عمل حر ومشاريع',
+      bucket: 'income',
+      date: getOffsetDateISO(0),
+      isRecurring: false,
+      notes: task.project ? `${task.project}` : '',
+      space: 'work',
+    });
+    if (task.status !== 'done') {
+      await updateTaskStatus(uid, task.id, 'done');
+    }
+    const waUrl = triggerWhatsAppAlert({
+      event: 'task',
+      eventLabel: UI_COPY.sideWork.badge[lang],
+      details: task.title,
+      amount: task.potentialValue,
+      isPositive: true,
+      deltaRemaining: task.potentialValue,
+    });
+    showToast(UI_COPY.sideWork.collectedToast[lang], waUrl);
   };
 
   const handleCompleteFocusSession = async (
@@ -1005,6 +1359,29 @@ function MizanApp() {
         <button
           type="button"
           onClick={() => {
+            setWaModalOpen(true);
+            setMobileMenuOpen(false);
+          }}
+          className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium rounded-xl text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2.5">
+            <MessageCircle
+              className={`w-4 h-4 ${
+                waConfig.enabled && isValidWhatsAppPhone(waConfig.fullPhone)
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400 dark:text-slate-500'
+              }`}
+            />
+            {UI_COPY.whatsapp.menuBtn[lang]}
+          </span>
+          {waConfig.enabled && isValidWhatsAppPhone(waConfig.fullPhone) && (
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             setBackupOpen(true);
             setMobileMenuOpen(false);
           }}
@@ -1099,6 +1476,20 @@ function MizanApp() {
 
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             <LanguageSwitcher lang={lang} onChange={handleChangeLang} />
+            <button
+              type="button"
+              onClick={() => setWaModalOpen(true)}
+              aria-label={UI_COPY.whatsapp.menuBtn[lang]}
+              title={UI_COPY.whatsapp.menuBtn[lang]}
+              className="relative p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors cursor-pointer shrink-0"
+            >
+              <Bell className="w-4 h-4" />
+              {waAlerts.filter((a) => !a.read).length > 0 && (
+                <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold font-mono-nums flex items-center justify-center">
+                  {Math.min(99, waAlerts.filter((a) => !a.read).length)}
+                </span>
+              )}
+            </button>
             {lockConfig?.enabled && (
               <button
                 type="button"
@@ -1285,6 +1676,7 @@ function MizanApp() {
                     setFocusInitialTaskId(taskId ?? null);
                     setFocusTimerOpen(true);
                   }}
+                  onCollectTaskIncome={handleCollectTaskIncome}
                 />
               )}
 
@@ -1406,14 +1798,80 @@ function MizanApp() {
         onCompleteSession={handleCompleteFocusSession}
       />
 
+      <WhatsAppAlertsModal
+        lang={lang}
+        open={waModalOpen}
+        onClose={() => setWaModalOpen(false)}
+        config={waConfig}
+        alerts={waAlerts}
+        serverStatus={waServerStatus}
+        liveSummaryMessage={(() => {
+          const snap = computeCurrentBalanceSnapshot();
+          const monthPrefix = getCurrentMonthPrefix();
+          const todayISO = getOffsetDateISO(0);
+          const soon = getOffsetDateISO(7);
+          const dueDebts = debts.filter(
+            (d) => d.paidAmount < d.totalAmount && Boolean(d.dueDate) && d.dueDate <= soon
+          );
+          const overdueDebtsTotal = dueDebts.reduce(
+            (s, d) => s + Math.max(0, d.totalAmount - d.paidAmount),
+            0
+          );
+          const nearBudgetCount = budgets.filter((b) => {
+            if (b.monthlyLimit <= 0) return false;
+            const spent = transactions
+              .filter(
+                (t) =>
+                  t.date.startsWith(monthPrefix) &&
+                  t.type === 'expense' &&
+                  t.category === b.category
+              )
+              .reduce((s, t) => s + t.amount, 0);
+            return spent / b.monthlyLimit >= 0.8;
+          }).length;
+          void todayISO;
+          return buildFullSummaryMessage({
+            lang,
+            currency: effectiveSettings.currency,
+            displayName: effectiveSettings.displayName,
+            baseMonthly: snap.baseMonthly,
+            sideWorkIncome: snap.sideWorkIncome,
+            monthExpense: snap.monthExpense,
+            monthSavings: snap.monthSavings,
+            remainingCash: snap.remainingCash,
+            todayExpense: snap.todayExpense,
+            todayIncome: snap.todayIncome,
+            overdueDebtsCount: dueDebts.length,
+            overdueDebtsTotal,
+            nearBudgetCount,
+          });
+        })()}
+        onSaveConfig={handleSaveWaConfig}
+        onMarkAllRead={handleMarkWaRead}
+        onClearLog={handleClearWaLog}
+        onSendAutoNow={handleSendWaAutoNow}
+        onNotify={showToast}
+      />
+
       <OfflineIndicator lang={lang} />
 
       {toast && (
         <div
           role="status"
-          className="fixed bottom-6 end-6 z-50 print:hidden px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-lg"
+          className="fixed bottom-6 end-6 z-50 print:hidden px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-lg flex items-center gap-3"
         >
-          {toast}
+          <span>{toast}</span>
+          {toastWaUrl && (
+            <a
+              href={toastWaUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              {UI_COPY.whatsapp.quickActionBtn[lang]}
+            </a>
+          )}
         </div>
       )}
     </div>
