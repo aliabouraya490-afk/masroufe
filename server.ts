@@ -649,6 +649,79 @@ async function startServer() {
     }
   });
 
+  app.post('/api/advisor-chat', async (req: Request, res: Response) => {
+    const uid = await verifyFirebaseBearerToken(req);
+    if (!uid) {
+      res.status(401).json({ error: 'UNAUTHORIZED' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_KEY_MISSING' });
+      return;
+    }
+
+    const body = req.body as {
+      question?: unknown;
+      history?: unknown;
+      snapshot?: unknown;
+      lang?: unknown;
+    };
+
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+    if (!question) {
+      res.status(400).json({ error: 'EMPTY_QUESTION' });
+      return;
+    }
+
+    const lang = body.lang === 'en' || body.lang === 'fr' ? body.lang : 'ar';
+    const langLabel = lang === 'en' ? 'English' : lang === 'fr' ? 'French' : 'Arabic';
+
+    const safeSnapshot =
+      body.snapshot && typeof body.snapshot === 'object'
+        ? JSON.stringify(body.snapshot).slice(0, 8000)
+        : '{}';
+
+    const safeHistory = Array.isArray(body.history)
+      ? body.history
+          .filter(
+            (m): m is { role: string; text: string } =>
+              Boolean(m) &&
+              typeof m === 'object' &&
+              (m as { role?: unknown }).role !== undefined &&
+              typeof (m as { text?: unknown }).text === 'string'
+          )
+          .slice(-6)
+          .map((m) => `${m.role === 'user' ? 'User' : 'Advisor'}: ${m.text.slice(0, 500)}`)
+          .join('\n')
+      : '';
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: `You are Mizan's senior personal finance advisor. Answer the user's question strictly using the provided real financial snapshot (currency, monthly income, expenses, remaining cash, safe daily limit, wallets, debts, goals, assets, top categories, upcoming bills, health score). Be direct, honest, practical, and concise (3-6 short sentences or crisp bullets). Quote exact figures from the snapshot when helpful. Never invent numbers that are not in the snapshot. Always reply strictly in ${langLabel}.`,
+        input: `Financial snapshot:\n${safeSnapshot}\n\n${safeHistory ? `Recent conversation:\n${safeHistory}\n\n` : ''}User question:\n${question}`,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      });
+
+      const reply = interaction.output_text?.trim();
+      if (!reply) {
+        res.status(502).json({ error: 'EMPTY_MODEL_RESPONSE' });
+        return;
+      }
+
+      res.json({ reply: reply.slice(0, 3000) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'ADVISOR_CHAT_FAILED';
+      console.error('Advisor chat error:', message);
+      res.status(502).json({ error: 'ADVISOR_CHAT_FAILED' });
+    }
+  });
+
   app.get('/api/whatsapp-status', async (req: Request, res: Response) => {
     const uid = await verifyFirebaseBearerToken(req);
     if (!uid) {

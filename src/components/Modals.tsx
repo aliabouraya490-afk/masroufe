@@ -27,6 +27,7 @@ import {
   type ForeignCurrencyCode,
 } from '../lib/currencyRates';
 import type { GoalInput, TaskInput, TransactionInput } from '../lib/firestoreService';
+import { matchSmartRule, type SmartRule } from '../lib/smartRules';
 import {
   BUCKET_TR,
   GOAL_CAT_TR,
@@ -101,6 +102,7 @@ interface TransactionModalProps {
   wallets?: WalletAccount[];
   currency?: CurrencyCode;
   defaultSpace?: BudgetSpace;
+  smartRules?: SmartRule[];
   onSave: (input: TransactionInput, editingId?: string) => Promise<void>;
 }
 
@@ -112,6 +114,7 @@ export function TransactionModal({
   wallets = [],
   currency = 'XOF',
   defaultSpace = 'personal',
+  smartRules = [],
   onSave,
 }: TransactionModalProps) {
   const m = UI_COPY.modals;
@@ -132,6 +135,7 @@ export function TransactionModal({
   const [showFx, setShowFx] = useState(false);
   const [fxCurrency, setFxCurrency] = useState<ForeignCurrencyCode>('EUR');
   const [fxAmount, setFxAmount] = useState('');
+  const [matchedRuleKeyword, setMatchedRuleKeyword] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -162,6 +166,7 @@ export function TransactionModal({
     }
     setShowFx(false);
     setFxAmount('');
+    setMatchedRuleKeyword(null);
     setError(null);
   }, [open, editing, defaultSpace]);
 
@@ -178,12 +183,33 @@ export function TransactionModal({
 
   const handleTypeChange = (next: TransactionType) => {
     setType(next);
+    setMatchedRuleKeyword(null);
     if (next === 'income') {
       setCategory(INCOME_CATEGORIES[0]);
       setBucket('income');
     } else {
       setCategory(EXPENSE_CATEGORIES[0]);
       setBucket('needs');
+    }
+  };
+
+  const handleTitleChange = (val: string) => {
+    setTitle(val);
+    if (editing || smartRules.length === 0) {
+      setMatchedRuleKeyword(null);
+      return;
+    }
+    const matched = matchSmartRule(val, type, smartRules);
+    if (matched) {
+      setCategory(matched.category);
+      setBucket(matched.type === 'income' ? 'income' : matched.bucket === 'income' ? 'needs' : matched.bucket);
+      setSpace(matched.space);
+      if (matched.walletId && wallets.some((w) => w.id === matched.walletId)) {
+        setWalletId(matched.walletId);
+      }
+      setMatchedRuleKeyword(matched.keyword);
+    } else {
+      setMatchedRuleKeyword(null);
     }
   };
 
@@ -256,11 +282,20 @@ export function TransactionModal({
         </div>
 
         <div>
-          <label className={labelCls}>{m.desc[lang]}</label>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              {m.desc[lang]}
+            </label>
+            {matchedRuleKeyword && (
+              <span className="text-[11px] font-medium text-teal-700 dark:text-teal-300">
+                {UI_COPY.smartRules.matchedBadge[lang]}: «{matchedRuleKeyword}»
+              </span>
+            )}
+          </div>
           <input
             type="text"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => handleTitleChange(e.target.value)}
             maxLength={LIMITS.TX_TITLE_MAX}
             className={inputCls}
             required

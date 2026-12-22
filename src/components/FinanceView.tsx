@@ -7,6 +7,7 @@ import {
   Briefcase,
   Calendar,
   Camera,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -18,8 +19,11 @@ import {
   Pencil,
   Plus,
   Search,
+  ShieldAlert,
+  Sparkles,
   Trash2,
   Unlock,
+  Upload,
   User,
 } from 'lucide-react';
 import {
@@ -30,9 +34,11 @@ import {
   type BudgetSpace,
   type CategoryBudget,
   type ExpenseBucket,
+  type SavingsGoal,
   type TransactionItem,
   type UserSettings,
   type WalletAccount,
+  type WalletTransfer,
 } from '../types';
 import {
   exportTransactionsCSV,
@@ -52,6 +58,8 @@ import {
   type ForeignCurrencyCode,
 } from '../lib/currencyRates';
 import type { TransactionInput } from '../lib/firestoreService';
+import { matchSmartRule, type SmartRule } from '../lib/smartRules';
+import { computeDailyRecovery } from '../lib/dailyRecovery';
 import {
   BUCKET_TR,
   LANG_META,
@@ -59,6 +67,20 @@ import {
   UI_COPY,
   type Lang,
 } from '../i18n/translations';
+import { SmartRulesModal } from './SmartRulesModal';
+import { RecurringCarryoverBanner } from './RecurringCarryoverBanner';
+import {
+  computeUpcomingBills,
+  MoMComparisonStrip,
+  NoSpendStreakCard,
+  SmallLeaksDetector,
+  UpcomingBillsAlert,
+} from './FinanceInsightsPanels';
+import { ShoppingPlannerCard } from './ShoppingPlannerCard';
+import { HeatmapCalendarCard } from './HeatmapCalendarCard';
+import { WeeklyReviewCard } from './WeeklyReviewCard';
+import { AutoSplitCard, type AutoSplitConfig } from './AutoSplitCard';
+import { EndOfDayCheckInCard } from './EndOfDayCheckInCard';
 
 interface FinanceViewProps {
   lang: Lang;
@@ -66,11 +88,13 @@ interface FinanceViewProps {
   transactions: TransactionItem[];
   budgets: CategoryBudget[];
   wallets: WalletAccount[];
+  goals?: SavingsGoal[];
   onQuickAdd: (input: TransactionInput) => Promise<void>;
   onOpenNew: () => void;
   onOpenScanner: () => void;
   onOpenVoice: () => void;
   onOpenSMS: () => void;
+  onOpenCsvImport?: () => void;
   onEdit: (tx: TransactionItem) => void;
   onDelete: (txId: string) => Promise<void>;
   onDeleteDay: (dateISO: string, txIds: string[]) => Promise<void>;
@@ -83,6 +107,17 @@ interface FinanceViewProps {
   ) => Promise<void>;
   onDeleteBudget: (budgetId: string) => Promise<void>;
   onOpenSettings: () => void;
+  smartRules?: SmartRule[];
+  onSaveSmartRules?: (next: SmartRule[]) => void;
+  onCarryOverRecurring?: (items: TransactionInput[]) => Promise<void>;
+  autoCarryRecurring?: boolean;
+  onToggleAutoCarryRecurring?: (enabled: boolean) => void;
+  openBudgetMode?: boolean;
+  onToggleOpenBudgetMode?: (open: boolean) => void;
+  transfers?: WalletTransfer[];
+  whatsappPhone?: string;
+  autoSplitConfig?: AutoSplitConfig;
+  onSaveAutoSplitConfig?: (next: AutoSplitConfig) => void;
 }
 
 const PIE_COLORS = ['#0d9488', '#4f46e5', '#f59e0b', '#e11d48', '#0284c7', '#7c3aed'];
@@ -99,11 +134,13 @@ export function FinanceView({
   transactions,
   budgets,
   wallets,
+  goals = [],
   onQuickAdd,
   onOpenNew,
   onOpenScanner,
   onOpenVoice,
   onOpenSMS,
+  onOpenCsvImport,
   onEdit,
   onDelete,
   onDeleteDay,
@@ -111,6 +148,17 @@ export function FinanceView({
   onUpsertBudget,
   onDeleteBudget,
   onOpenSettings,
+  smartRules = [],
+  onSaveSmartRules,
+  onCarryOverRecurring,
+  autoCarryRecurring = false,
+  onToggleAutoCarryRecurring,
+  openBudgetMode = true,
+  onToggleOpenBudgetMode,
+  transfers = [],
+  whatsappPhone,
+  autoSplitConfig,
+  onSaveAutoSplitConfig,
 }: FinanceViewProps) {
   const f = UI_COPY.finance;
   const cm = UI_COPY.common;
@@ -120,6 +168,8 @@ export function FinanceView({
   const cv = UI_COPY.converter;
   const vc = UI_COPY.voice;
   const sw = UI_COPY.sideWork;
+  const ob = UI_COPY.openBudget;
+  const da = UI_COPY.dailyAlerts;
   const dir = LANG_META[lang].dir;
 
   const currentMonth = getCurrentMonthPrefix();
@@ -176,6 +226,44 @@ export function FinanceView({
   const [capCategory, setCapCategory] = useState<string>(EXPENSE_CATEGORIES[1]);
   const [capLimit, setCapLimit] = useState('');
   const [capSaving, setCapSaving] = useState(false);
+  const [smartRulesOpen, setSmartRulesOpen] = useState(false);
+  const [matchedRuleKw, setMatchedRuleKw] = useState<string | null>(null);
+  const carryDismissKey = `mizan_carry_dismiss_${settings.ownerId}_${currentMonth}`;
+  const [carryDismissed, setCarryDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(carryDismissKey) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleDismissCarry = () => {
+    setCarryDismissed(true);
+    try {
+      window.localStorage.setItem(carryDismissKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleQuickTitleChange = (val: string) => {
+    setQuickTitle(val);
+    const rule = matchSmartRule(
+      val,
+      quickMode === 'sideWork' ? 'income' : 'expense',
+      smartRules
+    );
+    if (rule) {
+      setQuickCategory(rule.category);
+      setQuickSpace(rule.space);
+      if (rule.walletId && wallets.some((w) => w.id === rule.walletId)) {
+        setQuickWalletId(rule.walletId);
+      }
+      setMatchedRuleKw(rule.keyword);
+    } else {
+      setMatchedRuleKw(null);
+    }
+  };
 
   const persistSavedDays = (next: Record<string, string>) => {
     setSavedDays(next);
@@ -257,11 +345,12 @@ export function FinanceView({
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>([currentMonth]);
+    if (selectedMonth && selectedMonth !== 'all') set.add(selectedMonth);
     transactions.forEach((t) => {
       if (t.date.length >= 7) set.add(t.date.slice(0, 7));
     });
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [transactions, currentMonth]);
+  }, [transactions, currentMonth, selectedMonth]);
 
   const monthTx = useMemo(
     () =>
@@ -405,21 +494,131 @@ export function FinanceView({
     const projectedSpend = dailyPace * daysInMonth;
     const projectedBalance = referenceBase - projectedSpend - periodSavings;
     const safeDaily = remainingCash > 0 ? remainingCash / daysLeft : 0;
-    return { daysLeft, dailyPace, projectedSpend, projectedBalance, safeDaily, totalSpent };
-  }, [periodExpenses, periodSavings, referenceBase, remainingCash]);
+    const todaySpent = transactions
+      .filter((t) => t.date === todayISO && t.type === 'expense' && t.bucket !== 'savings')
+      .reduce((s, t) => s + t.amount, 0);
+    // Remaining available for today = safeDaily computed before today's spend
+    const dailyBudgetBeforeToday =
+      remainingCash + todaySpent > 0 ? (remainingCash + todaySpent) / daysLeft : 0;
+    const todayPct =
+      dailyBudgetBeforeToday > 0
+        ? (todaySpent / dailyBudgetBeforeToday) * 100
+        : todaySpent > 0
+          ? 100
+          : 0;
+    const leftForToday = dailyBudgetBeforeToday - todaySpent;
+    return {
+      daysLeft,
+      dailyPace,
+      projectedSpend,
+      projectedBalance,
+      safeDaily,
+      totalSpent,
+      todaySpent,
+      dailyBudgetBeforeToday,
+      todayPct,
+      leftForToday,
+    };
+  }, [periodExpenses, periodSavings, referenceBase, remainingCash, transactions, todayISO]);
+
+  const dailyRecovery = useMemo(
+    () =>
+      computeDailyRecovery({
+        transactions,
+        settings,
+        monthPrefix: currentMonth,
+        todayISO,
+      }),
+    [transactions, settings, currentMonth, todayISO]
+  );
+
+  const upcomingBills = useMemo(
+    () => computeUpcomingBills(transactions, wallets, transfers, currentMonth),
+    [transactions, wallets, transfers, currentMonth]
+  );
+
+  const handlePrefillRecoverySideWork = (amount: number) => {
+    const rounded = Math.max(1, Math.ceil(amount));
+    switchQuickMode('sideWork');
+    setQuickAmount(String(rounded));
+    if (!quickTitle.trim()) {
+      setQuickTitle(
+        lang === 'en'
+          ? 'Side income recovery'
+          : lang === 'fr'
+            ? 'Revenu extra (équilibre)'
+            : 'عمل خاص لتعويض التجاوز'
+      );
+    }
+    onNotify(da.prefillAppliedToast[lang]);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const alertBudgets = useMemo(
     () =>
-      budgets
-        .map((b) => {
-          const spent = categoryTotals.get(b.category) ?? 0;
-          const pct = b.monthlyLimit > 0 ? (spent / b.monthlyLimit) * 100 : 0;
-          return { ...b, spent, pct };
-        })
-        .filter((b) => b.pct >= 80)
-        .sort((a, b) => b.pct - a.pct),
-    [budgets, categoryTotals]
+      openBudgetMode
+        ? []
+        : budgets
+            .map((b) => {
+              const spent = categoryTotals.get(b.category) ?? 0;
+              const pct = b.monthlyLimit > 0 ? (spent / b.monthlyLimit) * 100 : 0;
+              return { ...b, spent, pct };
+            })
+            .filter((b) => b.pct >= 80)
+            .sort((a, b) => b.pct - a.pct),
+    [budgets, categoryTotals, openBudgetMode]
   );
+
+  const openCategoryCards = useMemo(() => {
+    const seen = new Set<string>();
+    const items: Array<{ category: string; spent: number; count: number; budgetId?: string; cap?: number }> = [];
+    const counts = new Map<string, number>();
+    periodTx
+      .filter((t) => t.type === 'expense')
+      .forEach((t) => counts.set(t.category, (counts.get(t.category) ?? 0) + 1));
+
+    const budgetByCat = new Map<string, CategoryBudget>();
+    budgets.forEach((b) => budgetByCat.set(b.category, b));
+
+    categoryTotals.forEach((spent, category) => {
+      seen.add(category);
+      const b = budgetByCat.get(category);
+      items.push({
+        category,
+        spent,
+        count: counts.get(category) ?? 0,
+        budgetId: b?.id,
+        cap: b?.monthlyLimit,
+      });
+    });
+
+    budgets.forEach((b) => {
+      if (seen.has(b.category)) return;
+      items.push({
+        category: b.category,
+        spent: 0,
+        count: 0,
+        budgetId: b.id,
+        cap: b.monthlyLimit,
+      });
+    });
+
+    return items.sort((a, b) => b.spent - a.spent);
+  }, [budgets, categoryTotals, periodTx]);
+
+  const maxCategorySpend = useMemo(
+    () => openCategoryCards.reduce((m, c) => Math.max(m, c.spent), 0),
+    [openCategoryCards]
+  );
+
+  const handleClearAllCaps = async () => {
+    for (const b of budgets) {
+      await onDeleteBudget(b.id);
+    }
+    if (budgets.length > 0) {
+      onNotify(ob.toastClearedCaps[lang]);
+    }
+  };
 
   const recurringTx = useMemo(
     () => transactions.filter((t) => t.type === 'expense' && t.isRecurring),
@@ -565,6 +764,53 @@ export function FinanceView({
 
   return (
     <div className="space-y-6">
+      {selectedMonth === currentMonth && !carryDismissed && onCarryOverRecurring && (
+        <RecurringCarryoverBanner
+          lang={lang}
+          settings={settings}
+          transactions={transactions}
+          currentMonth={currentMonth}
+          autoCarryEnabled={autoCarryRecurring}
+          onToggleAutoCarry={(en) => onToggleAutoCarryRecurring?.(en)}
+          onCarryOver={onCarryOverRecurring}
+          onDismissForMonth={handleDismissCarry}
+        />
+      )}
+
+      {selectedMonth === currentMonth && upcomingBills.length > 0 && (
+        <UpcomingBillsAlert
+          lang={lang}
+          currency={settings.currency}
+          bills={upcomingBills}
+          whatsappPhone={whatsappPhone}
+          onPayBill={onQuickAdd}
+          onNotify={onNotify}
+        />
+      )}
+
+      {selectedMonth === currentMonth && (
+        <EndOfDayCheckInCard
+          lang={lang}
+          uid={settings.ownerId}
+          currency={settings.currency}
+          todayTransactions={transactions.filter((t) => t.date === todayISO)}
+          safeDailyLimitBeforeToday={dailyRecovery.dailyBudgetBeforeToday}
+          isTodayLocked={Boolean(savedDays[todayISO])}
+          whatsappPhone={whatsappPhone}
+          onAddMissedExpense={() => {
+            setActiveDay(todayISO);
+            onOpenNew();
+          }}
+          onCloseToday={() =>
+            handleSaveDay(
+              todayISO,
+              transactions.filter((t) => t.date === todayISO),
+              true
+            )
+          }
+        />
+      )}
+
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {(
           [
@@ -699,12 +945,18 @@ export function FinanceView({
             <input
               type="text"
               value={quickTitle}
-              onChange={(e) => setQuickTitle(e.target.value)}
+              onChange={(e) => handleQuickTitleChange(e.target.value)}
               maxLength={LIMITS.TX_TITLE_MAX}
               placeholder={quickMode === 'sideWork' ? sw.titlePlaceholder[lang] : f.quickPlaceholder[lang]}
               required
               className="w-full px-3.5 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
             />
+            {matchedRuleKw && (
+              <p className="inline-flex items-center gap-1 mt-1 text-[10px] font-semibold text-teal-700 dark:text-teal-400">
+                <Sparkles className="w-3 h-3" />
+                {UI_COPY.smartRules.matchedBadge[lang]}: «{matchedRuleKw}»
+              </p>
+            )}
           </div>
           <div className="w-full sm:w-36">
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
@@ -810,6 +1062,19 @@ export function FinanceView({
               <ArrowLeftRight className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               {cv.toggle[lang]}
             </button>
+            {onSaveSmartRules && (
+              <button
+                type="button"
+                onClick={() => setSmartRulesOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:border-emerald-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                {UI_COPY.smartRules.button[lang]}
+                {smartRules.length > 0 && (
+                  <span className="text-[11px] font-mono-nums opacity-80">({smartRules.length})</span>
+                )}
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {quickMode === 'expense' && (
@@ -1313,6 +1578,205 @@ export function FinanceView({
               </p>
             </div>
           </div>
+
+          {/* Interactive Today vs Safe Daily Limit Progress Bar */}
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {UI_COPY.dailyTracker.spentToday[lang]}:{' '}
+                <span className="font-mono-nums font-bold text-slate-900 dark:text-white">
+                  {formatMoney(forecast.todaySpent, settings.currency)}
+                </span>{' '}
+                / {formatMoney(forecast.dailyBudgetBeforeToday, settings.currency)}{' '}
+                <span className="text-slate-500 dark:text-slate-400">
+                  ({UI_COPY.dailyTracker.ofSafeLimit[lang]})
+                </span>
+              </span>
+              <span
+                className={`font-mono-nums font-bold ${
+                  forecast.todayPct > 100
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : forecast.todayPct >= 75
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {Math.min(999, Math.round(forecast.todayPct))}%
+              </span>
+            </div>
+            <div className="h-3 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  forecast.todayPct > 100
+                    ? 'bg-gradient-to-r from-rose-500 to-red-600'
+                    : forecast.todayPct >= 75
+                      ? 'bg-gradient-to-r from-amber-400 to-orange-500'
+                      : 'bg-gradient-to-r from-teal-500 to-emerald-500'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(0, forecast.todayPct))}%` }}
+              />
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {forecast.leftForToday >= 0 ? (
+                <>
+                  {UI_COPY.dailyTracker.leftToday[lang]}{' '}
+                  <strong className="font-mono-nums text-emerald-700 dark:text-emerald-400">
+                    {formatMoney(forecast.leftForToday, settings.currency)}
+                  </strong>
+                </>
+              ) : (
+                <>
+                  {UI_COPY.dailyTracker.overToday[lang]}{' '}
+                  <strong className="font-mono-nums text-rose-600 dark:text-rose-400">
+                    {formatMoney(Math.abs(forecast.leftForToday), settings.currency)}
+                  </strong>{' '}
+                  {UI_COPY.dailyTracker.autoAdjusted[lang]}
+                </>
+              )}
+            </p>
+          </div>
+
+          {/* Daily Spending Rate Alert & Automatic Recovery Plan */}
+          {dailyRecovery.status === 'critical' || dailyRecovery.status === 'over_today' ? (
+            <div
+              role="alert"
+              className={`rounded-xl border p-4 space-y-3.5 ${
+                dailyRecovery.status === 'critical'
+                  ? 'border-rose-300 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/45'
+                  : 'border-amber-300 dark:border-amber-700/80 bg-gradient-to-br from-rose-50/80 via-amber-50/70 to-white dark:from-rose-950/35 dark:via-amber-950/30 dark:to-slate-900'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      dailyRecovery.status === 'critical'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-rose-900 dark:text-rose-100">
+                      {dailyRecovery.status === 'critical'
+                        ? da.criticalTitle[lang]
+                        : da.overTitle[lang]}
+                    </p>
+                    <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed">
+                      {da.autoAdjustedLine[lang]}{' '}
+                      <strong className="font-mono-nums text-teal-700 dark:text-teal-300">
+                        {formatMoney(
+                          dailyRecovery.newDailyTomorrow > 0
+                            ? dailyRecovery.newDailyTomorrow
+                            : dailyRecovery.safeDailyNow,
+                          settings.currency
+                        )}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+                {dailyRecovery.overrunToday > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold font-mono-nums shrink-0">
+                    +{formatMoney(dailyRecovery.overrunToday, settings.currency)}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="rounded-lg bg-white/85 dark:bg-slate-900/75 border border-slate-200/80 dark:border-slate-800 p-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    {da.newDailyCardTitle[lang]}
+                  </p>
+                  <p className="font-mono-nums text-sm font-bold text-teal-700 dark:text-teal-300">
+                    {formatMoney(
+                      dailyRecovery.newDailyTomorrow > 0
+                        ? dailyRecovery.newDailyTomorrow
+                        : dailyRecovery.safeDailyNow,
+                      settings.currency
+                    )}
+                  </p>
+                </div>
+
+                {dailyRecovery.pauseDaysNeeded > 0 && (
+                  <div className="rounded-lg bg-white/85 dark:bg-slate-900/75 border border-slate-200/80 dark:border-slate-800 p-3">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      {da.pauseCardTitle[lang]}
+                    </p>
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                      <span className="font-mono-nums font-bold text-amber-700 dark:text-amber-300">
+                        {dailyRecovery.pauseDaysNeeded}
+                      </span>{' '}
+                      {da.pauseDaysUnit[lang]}
+                    </p>
+                  </div>
+                )}
+
+                {dailyRecovery.sideIncomeToOffset > 0 && (
+                  <div className="rounded-lg bg-white/85 dark:bg-slate-900/75 border border-emerald-200/80 dark:border-emerald-800/60 p-3 flex flex-col justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">
+                        {da.sideOffsetTitle[lang]}
+                      </p>
+                      <p className="font-mono-nums text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                        +{formatMoney(dailyRecovery.sideIncomeToOffset, settings.currency)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePrefillRecoverySideWork(dailyRecovery.sideIncomeToOffset)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      {da.applySideFixBtn[lang]}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : dailyRecovery.status === 'pace_warn' ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50/85 dark:bg-amber-950/35 p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <p className="text-sm font-bold text-amber-900 dark:text-amber-100">
+                    {da.paceTitle[lang]}
+                  </p>
+                  <p className="text-amber-800 dark:text-amber-200 leading-relaxed">
+                    {da.paceCutHint[lang]}{' '}
+                    <strong className="font-mono-nums">
+                      {formatMoney(dailyRecovery.cutPerDay, settings.currency)}
+                    </strong>
+                    {dailyRecovery.projectedDeficit > 0 && (
+                      <>
+                        {' · '}
+                        {da.projectedDeficitLabel[lang]}:{' '}
+                        <strong className="font-mono-nums text-rose-700 dark:text-rose-300">
+                          {formatMoney(dailyRecovery.projectedDeficit, settings.currency)}
+                        </strong>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+              {dailyRecovery.sideIncomeToOffset > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handlePrefillRecoverySideWork(dailyRecovery.sideIncomeToOffset)}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {da.applySideFixBtn[lang]} (+{formatMoney(dailyRecovery.sideIncomeToOffset, settings.currency)})
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-2.5 flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="font-semibold">{da.autoHandledTitle[lang]}:</span>
+              <span>{da.onTrackDesc[lang]}</span>
+            </div>
+          )}
+
           {alertBudgets.length > 0 && (
             <div className="rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -1336,6 +1800,78 @@ export function FinanceView({
         </section>
       )}
 
+      {/* Auto MoM Comparison Strip */}
+      <MoMComparisonStrip
+        lang={lang}
+        currency={settings.currency}
+        transactions={transactions}
+        selectedMonth={selectedMonth}
+      />
+
+      {/* No-Spend Challenge Streak + Small Leaks Detector */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        <NoSpendStreakCard
+          lang={lang}
+          uid={settings.ownerId}
+          transactions={transactions}
+          settings={settings}
+          safeDailyRef={dailyRecovery.dailyBudgetBeforeToday}
+          currentMonth={currentMonth}
+        />
+        <SmallLeaksDetector
+          lang={lang}
+          currency={settings.currency}
+          transactions={transactions}
+          transfers={transfers}
+          currentMonth={selectedMonth === 'all' ? currentMonth : selectedMonth}
+        />
+      </div>
+
+      {/* Pre-Spend Shopping List & Purchase Planner */}
+      <ShoppingPlannerCard
+        lang={lang}
+        uid={settings.ownerId}
+        currency={settings.currency}
+        wallets={wallets}
+        remainingCash={remainingCash}
+        daysLeft={forecast.daysLeft}
+        onBuyAsExpense={onQuickAdd}
+        onNotify={onNotify}
+      />
+
+      {/* Financial Spending Heatmap Calendar */}
+      <HeatmapCalendarCard
+        lang={lang}
+        currency={settings.currency}
+        monthPrefix={selectedMonth === 'all' ? currentMonth : selectedMonth}
+        transactions={transactions}
+        safeDailyRef={dailyRecovery.dailyBudgetBeforeToday}
+        onEdit={onEdit}
+        onDelete={onDelete}
+        onSelectDay={setActiveDay}
+      />
+
+      {/* Weekly Review Summary + Auto-Split Side Income */}
+      <WeeklyReviewCard
+        lang={lang}
+        currency={settings.currency}
+        transactions={transactions}
+        whatsappPhone={whatsappPhone}
+        onNotify={onNotify}
+      />
+
+      {autoSplitConfig && onSaveAutoSplitConfig && (
+        <AutoSplitCard
+          lang={lang}
+          currency={settings.currency}
+          goals={goals}
+          wallets={wallets}
+          config={autoSplitConfig}
+          onChange={onSaveAutoSplitConfig}
+          onNotify={onNotify}
+        />
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
@@ -1353,6 +1889,30 @@ export function FinanceView({
             ))}
             <option value="all">{cm.allPeriods[lang]}</option>
           </select>
+          <input
+            type="month"
+            aria-label={ob.pickAnyMonth[lang]}
+            title={ob.pickAnyMonth[lang]}
+            value={selectedMonth === 'all' ? currentMonth : selectedMonth}
+            onChange={(e) => {
+              if (e.target.value) setSelectedMonth(e.target.value);
+            }}
+            className="px-2.5 py-1 text-xs font-mono-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200"
+          />
+          {onToggleOpenBudgetMode && (
+            <button
+              type="button"
+              onClick={() => onToggleOpenBudgetMode(!openBudgetMode)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                openBudgetMode
+                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
+              }`}
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              {openBudgetMode ? ob.modeOpen[lang] : ob.switchToOpen[lang]}
+            </button>
+          )}
           <span className="text-xs text-slate-500 dark:text-slate-400">
             {f.remaining[lang]}:{' '}
             <span
@@ -1369,18 +1929,32 @@ export function FinanceView({
                 (+{formatMoney(extraWorkIncome, settings.currency)} {sw.badge[lang]})
               </span>
             )}{' '}
-            ·{' '}
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-            >
-              {f.editRatios[lang]}
-            </button>
+            {!openBudgetMode && (
+              <>
+                ·{' '}
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {f.editRatios[lang]}
+                </button>
+              </>
+            )}
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onOpenCsvImport && (
+            <button
+              type="button"
+              onClick={onOpenCsvImport}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/35 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/60 cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {UI_COPY.csvImport.button[lang]}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => exportTransactionsCSV(filtered, settings.currency, lang)}
@@ -1404,10 +1978,18 @@ export function FinanceView({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6">
           {bucketRows.map((row) => {
-            const actualPct = (row.actualAmt / referenceBase) * 100;
-            const fillWidth =
-              row.targetAmt > 0 ? Math.min(100, (row.actualAmt / row.targetAmt) * 100) : 0;
-            const overBudget = row.key !== 'savings' && row.actualAmt > row.targetAmt;
+            const totalBucketOut = Math.max(1, bucketActuals.needs + bucketActuals.wants + bucketActuals.savings);
+            const actualPct = openBudgetMode
+              ? (bucketActuals.needs + bucketActuals.wants + bucketActuals.savings > 0
+                  ? (row.actualAmt / totalBucketOut) * 100
+                  : 0)
+              : (row.actualAmt / referenceBase) * 100;
+            const fillWidth = openBudgetMode
+              ? Math.min(100, actualPct)
+              : row.targetAmt > 0
+                ? Math.min(100, (row.actualAmt / row.targetAmt) * 100)
+                : 0;
+            const overBudget = !openBudgetMode && row.key !== 'savings' && row.actualAmt > row.targetAmt;
 
             return (
               <div key={row.key}>
@@ -1417,7 +1999,9 @@ export function FinanceView({
                       {row.label}
                     </span>
                     <span className="text-xs text-slate-500 dark:text-slate-400 ms-2">
-                      {f.target[lang]} {row.targetPct}% ({formatMoney(row.targetAmt, settings.currency)})
+                      {openBudgetMode
+                        ? `${ob.openLabel[lang]} · ${ob.unlimitedBadge[lang]}`
+                        : `${f.target[lang]} ${row.targetPct}% (${formatMoney(row.targetAmt, settings.currency)})`}
                     </span>
                   </div>
                   <div className="text-end font-mono-nums text-xs shrink-0">
@@ -1454,6 +2038,13 @@ export function FinanceView({
               </div>
             );
           })}
+
+          {openBudgetMode && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+              <Unlock className="w-3.5 h-3.5 shrink-0" />
+              {ob.openBucketNote[lang]}
+            </p>
+          )}
 
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
             <span>
@@ -1528,20 +2119,53 @@ export function FinanceView({
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              {f.capsTitle[lang]}
+              {openBudgetMode ? ob.sectionTitle[lang] : f.capsTitle[lang]}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{f.capsSub[lang]}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {openBudgetMode ? ob.sectionSub[lang] : f.capsSub[lang]}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowCapForm((prev) => !prev)}
-            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-          >
-            {showCapForm ? f.hideCapForm[lang] : f.addCapToggle[lang]}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {openBudgetMode && budgets.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleClearAllCaps()}
+                className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+              >
+                {ob.removeLimitAll[lang]}
+              </button>
+            )}
+            {!openBudgetMode && (
+              <button
+                type="button"
+                onClick={() => setShowCapForm((prev) => !prev)}
+                className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                {showCapForm ? f.hideCapForm[lang] : f.addCapToggle[lang]}
+              </button>
+            )}
+            {onToggleOpenBudgetMode && !openBudgetMode && (
+              <button
+                type="button"
+                onClick={() => onToggleOpenBudgetMode(true)}
+                className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                {ob.switchToOpen[lang]}
+              </button>
+            )}
+            {onToggleOpenBudgetMode && openBudgetMode && (
+              <button
+                type="button"
+                onClick={() => onToggleOpenBudgetMode(false)}
+                className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:underline cursor-pointer"
+              >
+                {ob.switchToCapped[lang]}
+              </button>
+            )}
+          </div>
         </div>
 
-        {showCapForm && (
+        {!openBudgetMode && showCapForm && (
           <form
             onSubmit={handleSaveCap}
             className="mb-5 pb-5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-end gap-3"
@@ -1587,7 +2211,64 @@ export function FinanceView({
           </form>
         )}
 
-        {budgets.length === 0 ? (
+        {openBudgetMode ? (
+          openCategoryCards.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">{ob.allCategoriesEmpty[lang]}</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {openCategoryCards.map((item) => {
+                const totalOut = Math.max(1, periodExpenses + periodSavings);
+                const sharePct = (item.spent / totalOut) * 100;
+                const barWidth = maxCategorySpend > 0 ? Math.min(100, (item.spent / maxCategorySpend) * 100) : 0;
+                return (
+                  <div
+                    key={item.category}
+                    className="rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {translateCategory(item.category, lang)}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          {ob.unlimitedBadge[lang]}
+                        </span>
+                        {item.budgetId && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteBudget(item.budgetId!)}
+                            aria-label={ob.clearCapBtn[lang]}
+                            title={ob.clearCapBtn[lang]}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-baseline justify-between text-xs mb-2 font-mono-nums">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {formatMoney(item.spent, settings.currency)}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {sharePct.toFixed(0)}% {ob.ofSpending[lang]}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-teal-600 to-emerald-500 transition-all duration-300"
+                        style={{ width: `${barWidth}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 font-mono-nums">
+                      {item.count} {dy.entriesCount[lang]} · {ob.openLabel[lang]}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : budgets.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">{f.capsEmpty[lang]}</p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2030,6 +2711,17 @@ export function FinanceView({
           </div>
         )}
       </section>
+      {onSaveSmartRules && (
+        <SmartRulesModal
+          lang={lang}
+          open={smartRulesOpen}
+          onClose={() => setSmartRulesOpen(false)}
+          rules={smartRules}
+          wallets={wallets}
+          onSaveRules={onSaveSmartRules}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

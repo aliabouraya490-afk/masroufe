@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -19,6 +19,7 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   BookOpen,
@@ -26,7 +27,10 @@ import {
   CalendarDays,
   CreditCard,
   DatabaseBackup,
+  Eye,
+  EyeOff,
   Handshake,
+  Landmark,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -34,8 +38,10 @@ import {
   MessageCircle,
   Moon,
   Plus,
+  Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Sun,
   Target,
   Wallet,
@@ -43,12 +49,14 @@ import {
 } from 'lucide-react';
 import {
   type AppView,
+  type AssetItem,
   type CategoryBudget,
   type CurrencyCode,
   type DebtRecord,
   type ExpenseBucket,
   type FocusMode,
   type FocusSession,
+  type NetWorthSnapshot,
   type SavingsGoal,
   type TaskQuadrant,
   type TaskStatus,
@@ -68,15 +76,18 @@ import {
 } from './lib/firebase';
 import {
   contributeToGoal,
+  createAsset,
   createDebt,
   createGoal,
   createTask,
   createTransaction,
   createTransfer,
   createWallet,
+  deleteAsset,
   deleteCategoryBudget,
   deleteDebt,
   deleteGoal,
+  deleteNetWorthSnapshot,
   deleteTask,
   deleteTransaction,
   deleteTransactionsBatch,
@@ -87,6 +98,7 @@ import {
   recordDebtPayment,
   recordFocusSession,
   toggleTaskTopThree,
+  updateAsset,
   updateDebt,
   updateGoal,
   updateTask,
@@ -95,14 +107,17 @@ import {
   updateUserSettings,
   updateWallet,
   upsertCategoryBudget,
+  upsertNetWorthSnapshot,
+  type AssetInput,
   type DebtInput,
   type GoalInput,
+  type NetWorthSnapshotInput,
   type TaskInput,
   type TransactionInput,
   type TransferInput,
   type WalletInput,
 } from './lib/firestoreService';
-import { getCurrentMonthPrefix, getOffsetDateISO } from './lib/formatters';
+import { formatMoney, getCurrentMonthPrefix, getOffsetDateISO } from './lib/formatters';
 import type { PlaybookActionType } from './data/playbook';
 import {
   getInitialLang,
@@ -117,6 +132,7 @@ import { LandingAuth } from './components/LandingAuth';
 import { OverviewView } from './components/OverviewView';
 import { FinanceView } from './components/FinanceView';
 import { WalletsView } from './components/WalletsView';
+import { NetWorthView } from './components/NetWorthView';
 import { DebtsView } from './components/DebtsView';
 import { ReportsView } from './components/ReportsView';
 import { GoalsView } from './components/GoalsView';
@@ -138,7 +154,25 @@ import { FocusTimerModal } from './components/FocusTimerModal';
 import { PrivacyLockScreen } from './components/PrivacyLockScreen';
 import { PrivacySettingsModal } from './components/PrivacySettingsModal';
 import { WhatsAppAlertsModal } from './components/WhatsAppAlertsModal';
+import { computeRecurringCandidates } from './components/RecurringCarryoverBanner';
+import { computeUpcomingBills, computeWalletLiveBalances } from './components/FinanceInsightsPanels';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { AdvisorChatModal } from './components/AdvisorChatModal';
+import { FloatingQuickAdd } from './components/FloatingQuickAdd';
+import { CsvImportModal } from './components/CsvImportModal';
+import {
+  DEFAULT_AUTO_SPLIT,
+  loadAutoSplitConfig,
+  saveAutoSplitConfig,
+  type AutoSplitConfig,
+} from './components/AutoSplitCard';
+import {
+  computeExpiringWarranties,
+  loadWarranties,
+} from './components/WarrantyTrackerCard';
 import type { MizanBackupPayload } from './lib/encryptedBackup';
+import { loadSmartRules, saveSmartRules, type SmartRule } from './lib/smartRules';
+import { computeDailyRecovery } from './lib/dailyRecovery';
 import {
   clearLockConfig,
   loadLockConfig,
@@ -169,6 +203,7 @@ const AMBIENT_BG_URL = '/src/assets/images/app_ambient_bg_1797682989949.jpg';
 const NAV_IDS: { id: AppView; icon: typeof LayoutDashboard }[] = [
   { id: 'finance', icon: Wallet },
   { id: 'wallets', icon: CreditCard },
+  { id: 'networth', icon: Landmark },
   { id: 'debts', icon: Handshake },
   { id: 'insights', icon: CalendarDays },
   { id: 'reports', icon: BarChart3 },
@@ -195,6 +230,8 @@ function MizanApp() {
   const [wallets, setWallets] = useState<WalletAccount[]>([]);
   const [transfers, setTransfers] = useState<WalletTransfer[]>([]);
   const [debts, setDebts] = useState<DebtRecord[]>([]);
+  const [assets, setAssets] = useState<AssetItem[]>([]);
+  const [netWorthSnapshots, setNetWorthSnapshots] = useState<NetWorthSnapshot[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [tasks, setTasks] = useState<WorkTask[]>([]);
   const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
@@ -226,6 +263,24 @@ function MizanApp() {
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const [focusInitialTaskId, setFocusInitialTaskId] = useState<string | null>(null);
 
+  const [privacyBlur, setPrivacyBlur] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('mizan_privacy_blur') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [smartRules, setSmartRules] = useState<SmartRule[]>([]);
+  const [autoCarryRecurring, setAutoCarryRecurring] = useState(false);
+  const [openBudgetMode, setOpenBudgetMode] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [advisorChatOpen, setAdvisorChatOpen] = useState(false);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
+  const [autoSplitConfig, setAutoSplitConfig] = useState<AutoSplitConfig>(DEFAULT_AUTO_SPLIT);
+  const autoCarryRanRef = useRef<string | null>(null);
+  const billAlertRanRef = useRef<string | null>(null);
+  const warrantyAlertRanRef = useRef<string | null>(null);
+
   const [toast, setToast] = useState<string | null>(null);
   const [toastWaUrl, setToastWaUrl] = useState<string | null>(null);
 
@@ -244,6 +299,15 @@ function MizanApp() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('privacy-blur', privacyBlur);
+    try {
+      window.localStorage.setItem('mizan_privacy_blur', privacyBlur ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [privacyBlur]);
 
   const showToast = (msg: string, waUrl?: string | null) => {
     setToast(msg);
@@ -279,6 +343,8 @@ function MizanApp() {
           setWallets([]);
           setTransfers([]);
           setDebts([]);
+          setAssets([]);
+          setNetWorthSnapshots([]);
           setGoals([]);
           setTasks([]);
           setFocusSessions([]);
@@ -304,6 +370,11 @@ function MizanApp() {
       setWaConfig(DEFAULT_WHATSAPP_CONFIG);
       setWaAlerts([]);
       setWaServerStatus({ configured: false, provider: 'none' });
+      setSmartRules([]);
+      setAutoCarryRecurring(false);
+      setOpenBudgetMode(true);
+      setAutoSplitConfig(DEFAULT_AUTO_SPLIT);
+      autoCarryRanRef.current = null;
       return;
     }
     const cfg = loadLockConfig(uid);
@@ -311,6 +382,14 @@ function MizanApp() {
     setIsLocked(cfg.enabled);
     setWaConfig(loadWhatsAppConfig(uid));
     setWaAlerts(loadWhatsAppLog(uid));
+    setSmartRules(loadSmartRules(uid));
+    setAutoSplitConfig(loadAutoSplitConfig(uid));
+    try {
+      setAutoCarryRecurring(window.localStorage.getItem(`mizan_auto_recurring_${uid}`) === '1');
+      setOpenBudgetMode(window.localStorage.getItem(`mizan_open_budget_${uid}`) !== '0');
+    } catch {
+      setAutoCarryRecurring(false);
+    }
     if (user) {
       void user
         .getIdToken()
@@ -373,6 +452,182 @@ function MizanApp() {
     setWaAlerts([]);
     if (uid) saveWhatsAppLog(uid, []);
   };
+
+  const handleSaveSmartRules = (next: SmartRule[]) => {
+    setSmartRules(next);
+    if (uid) saveSmartRules(uid, next);
+  };
+
+  const handleSaveAutoSplitConfig = (next: AutoSplitConfig) => {
+    setAutoSplitConfig(next);
+    if (uid) saveAutoSplitConfig(uid, next);
+  };
+
+  const handleImportCsvBatch = async (items: TransactionInput[]) => {
+    if (!uid || items.length === 0) return;
+    for (const item of items) {
+      await createTransaction(uid, item);
+    }
+  };
+
+  const handleToggleAutoCarryRecurring = (enabled: boolean) => {
+    setAutoCarryRecurring(enabled);
+    if (!uid) return;
+    try {
+      window.localStorage.setItem(`mizan_auto_recurring_${uid}`, enabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleToggleOpenBudgetMode = (open: boolean) => {
+    setOpenBudgetMode(open);
+    if (uid) {
+      try {
+        window.localStorage.setItem(`mizan_open_budget_${uid}`, open ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+    }
+    showToast(open ? UI_COPY.openBudget.toastOpened[lang] : UI_COPY.openBudget.toastCapped[lang]);
+  };
+
+  const handleCarryOverRecurring = async (items: TransactionInput[]) => {
+    if (!uid || items.length === 0) return;
+    const currentMonth = getCurrentMonthPrefix();
+    for (const item of items) {
+      await createTransaction(uid, item);
+    }
+    try {
+      window.localStorage.setItem(`mizan_auto_carried_${uid}_${currentMonth}`, '1');
+    } catch {
+      // ignore storage errors
+    }
+    showToast(UI_COPY.recurring.carriedToast[lang]);
+  };
+
+  useEffect(() => {
+    if (!uid || !settings || !autoCarryRecurring || transactions.length === 0) return;
+    const currentMonth = getCurrentMonthPrefix();
+    const runKey = `${uid}_${currentMonth}`;
+    if (autoCarryRanRef.current === runKey) return;
+    try {
+      if (window.localStorage.getItem(`mizan_auto_carried_${runKey}`) === '1') {
+        autoCarryRanRef.current = runKey;
+        return;
+      }
+    } catch {
+      return;
+    }
+    const candidates = computeRecurringCandidates(transactions, settings, currentMonth, lang);
+    autoCarryRanRef.current = runKey;
+    try {
+      window.localStorage.setItem(`mizan_auto_carried_${runKey}`, '1');
+    } catch {
+      // ignore storage errors
+    }
+    if (candidates.length === 0) return;
+    void (async () => {
+      for (const c of candidates) {
+        await createTransaction(uid, c.input);
+      }
+      showToast(UI_COPY.recurring.carriedToast[lang]);
+    })();
+  }, [uid, settings, autoCarryRecurring, transactions, lang]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (uid && !isLocked) setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [uid, isLocked]);
+
+  useEffect(() => {
+    if (!uid || transactions.length === 0) return;
+    const todayISO = getOffsetDateISO(0);
+    const guardKey = `mizan_bill_alert_${uid}_${todayISO}`;
+    if (billAlertRanRef.current === guardKey) return;
+    try {
+      if (window.localStorage.getItem(guardKey) === '1') {
+        billAlertRanRef.current = guardKey;
+        return;
+      }
+    } catch {
+      return;
+    }
+    const bills = computeUpcomingBills(
+      transactions,
+      wallets,
+      transfers,
+      getCurrentMonthPrefix()
+    );
+    if (bills.length === 0) return;
+    billAlertRanRef.current = guardKey;
+    try {
+      window.localStorage.setItem(guardKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+    const first = bills[0];
+    const cur: CurrencyCode = settings?.currency ?? 'XOF';
+    const summary = bills
+      .slice(0, 3)
+      .map((b) => `${b.title}: ${formatMoney(b.amount, cur)}`)
+      .join(' · ');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'budget',
+      eventLabel: UI_COPY.upcomingBills.waAlertHeader[lang],
+      details: summary,
+      amount: first.amount,
+      isPositive: false,
+    });
+    showToast(`${UI_COPY.upcomingBills.title[lang]} — ${first.title}`, waUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, transactions, wallets, transfers, lang]);
+
+  useEffect(() => {
+    if (!uid) return;
+    const todayISO = getOffsetDateISO(0);
+    const guardKey = `mizan_warranty_alert_${uid}_${todayISO}`;
+    if (warrantyAlertRanRef.current === guardKey) return;
+    try {
+      if (window.localStorage.getItem(guardKey) === '1') {
+        warrantyAlertRanRef.current = guardKey;
+        return;
+      }
+    } catch {
+      return;
+    }
+    const expiring = computeExpiringWarranties(loadWarranties(uid), 15);
+    if (expiring.length === 0) return;
+    warrantyAlertRanRef.current = guardKey;
+    try {
+      window.localStorage.setItem(guardKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+    const first = expiring[0];
+    const details = expiring
+      .slice(0, 3)
+      .map((w) => `${w.itemName} (${w.daysLeft}d)`)
+      .join(' · ');
+    const waUrl = triggerWhatsAppAlert({
+      event: 'budget',
+      eventLabel: UI_COPY.warranties.waAlertHeader[lang],
+      details,
+      amount: first.price,
+      isPositive: false,
+    });
+    showToast(
+      `${UI_COPY.warranties.waAlertHeader[lang]}: ${first.itemName} (${first.daysLeft} ${UI_COPY.warranties.daysLeftWord[lang]})`,
+      waUrl
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, lang]);
 
   const handleSendWaAutoNow = async (phone: string, message: string): Promise<boolean> => {
     if (!user) return false;
@@ -763,6 +1018,46 @@ function MizanApp() {
       }
     );
 
+    const assetsQuery = query(
+      collection(db, 'users', uid, 'assets'),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const unsubAssets = onSnapshot(
+      assetsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<AssetItem, 'id'>),
+        }));
+        list.sort((a, b) => b.currentValue - a.currentValue);
+        setAssets(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/assets`);
+      }
+    );
+
+    const snapshotsQuery = query(
+      collection(db, 'users', uid, 'netWorthSnapshots'),
+      where('ownerId', '==', uid),
+      limit(60)
+    );
+    const unsubSnapshots = onSnapshot(
+      snapshotsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<NetWorthSnapshot, 'id'>),
+        }));
+        list.sort((a, b) => a.month.localeCompare(b.month));
+        setNetWorthSnapshots(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/netWorthSnapshots`);
+      }
+    );
+
     return () => {
       unsubSettings();
       unsubTx();
@@ -773,6 +1068,8 @@ function MizanApp() {
       unsubWallets();
       unsubTransfers();
       unsubDebts();
+      unsubAssets();
+      unsubSnapshots();
     };
   }, [authReady, uid]);
 
@@ -781,8 +1078,51 @@ function MizanApp() {
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
-    } catch {
-      setAuthError(UI_COPY.landing.authErrorMsg[lang]);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+          ? err.code
+          : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          lang === 'en'
+            ? `Domain "${host}" is not authorized for Google Sign-In. Add it in Firebase Console → Authentication → Settings → Authorized domains.`
+            : lang === 'fr'
+              ? `Le domaine « ${host} » n’est pas autorisé. Ajoutez-le dans Firebase Console → Authentication → Settings → Authorized domains.`
+              : `النطاق «${host}» غير مصرح له بتسجيل الدخول عبر Google. افتح Firebase Console ← Authentication ← Settings ← Authorized domains وأضف «${host}».`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(UI_COPY.landing.authErrorMsg[lang]);
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError(
+          lang === 'en'
+            ? 'Sign-in window was closed before completing login. Please try again.'
+            : lang === 'fr'
+              ? 'La fenêtre de connexion a été fermée avant la fin. Veuillez réessayer.'
+              : 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية. يرجى المحاولة مرة أخرى.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError(
+          lang === 'en'
+            ? 'Network error during sign-in. Check your connection and try again.'
+            : lang === 'fr'
+              ? 'Erreur réseau lors de la connexion. Vérifiez votre connexion.'
+              : 'تعذر الاتصال بالشبكة أثناء تسجيل الدخول. تحقّق من الإنترنت وأعد المحاولة.'
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          lang === 'en'
+            ? 'Google Sign-In is disabled in Firebase Authentication settings.'
+            : lang === 'fr'
+              ? 'La connexion Google est désactivée dans Firebase Authentication.'
+              : 'تسجيل الدخول عبر Google غير مفعّل في إعدادات Firebase Authentication.'
+        );
+      } else {
+        setAuthError(
+          code ? `${UI_COPY.landing.authErrorMsg[lang]} (${code})` : UI_COPY.landing.authErrorMsg[lang]
+        );
+      }
     } finally {
       setSigningIn(false);
     }
@@ -818,6 +1158,35 @@ function MizanApp() {
     } else {
       await createTransaction(uid, input);
       const isSideWork = input.type === 'income' && input.category !== 'راتب شهري';
+      let autoSplitNote: string | null = null;
+      if (isSideWork && autoSplitConfig.enabled && autoSplitConfig.pct > 0) {
+        const splitAmount = Math.round((input.amount * autoSplitConfig.pct) / 100);
+        if (splitAmount > 0) {
+          const cur: CurrencyCode = settings?.currency ?? 'XOF';
+          const matchedGoal =
+            autoSplitConfig.targetType === 'goal' && autoSplitConfig.targetGoalId
+              ? goals.find((g) => g.id === autoSplitConfig.targetGoalId)
+              : undefined;
+          if (matchedGoal) {
+            await contributeToGoal(uid, matchedGoal.id, matchedGoal.currentAmount + splitAmount);
+            autoSplitNote = `${UI_COPY.autoSplit.splitAppliedToast[lang]} ${formatMoney(splitAmount, cur)} → ${matchedGoal.title}`;
+          } else {
+            await createTransaction(uid, {
+              type: 'expense',
+              title: `${UI_COPY.autoSplit.targetSavingsTx[lang]} (${autoSplitConfig.pct}%): ${input.title}`.slice(0, 120),
+              amount: splitAmount,
+              category: 'الادخار والاستثمار',
+              bucket: 'savings',
+              date: input.date,
+              isRecurring: false,
+              notes: `Auto-split ${autoSplitConfig.pct}%`,
+              walletId: autoSplitConfig.targetWalletId || input.walletId,
+              space: input.space ?? 'work',
+            });
+            autoSplitNote = `${UI_COPY.autoSplit.splitAppliedToast[lang]} ${formatMoney(splitAmount, cur)} (${autoSplitConfig.pct}%)`;
+          }
+        }
+      }
       const deltaRemaining = input.type === 'income' ? input.amount : -input.amount;
       const waUrl = triggerWhatsAppAlert({
         event: input.type === 'income' ? 'income' : 'expense',
@@ -832,7 +1201,7 @@ function MizanApp() {
         deltaRemaining,
       });
 
-      if (input.type === 'expense') {
+      if (input.type === 'expense' && !openBudgetMode) {
         const cap = budgets.find((b) => b.category === input.category);
         if (cap && cap.monthlyLimit > 0) {
           const monthPrefix = getCurrentMonthPrefix();
@@ -862,7 +1231,88 @@ function MizanApp() {
         }
       }
 
-      if (isSideWork) {
+      const monthPrefixNow = getCurrentMonthPrefix();
+      const todayISONow = getOffsetDateISO(0);
+      const isTxThisMonth = input.date.startsWith(monthPrefixNow);
+      const isTxToday = input.date === todayISONow;
+      let recoveryToast: string | null = null;
+      let recoveryWaUrl: string | null = null;
+
+      if (isTxThisMonth && input.type === 'expense' && input.bucket !== 'savings') {
+        const nextRecovery = computeDailyRecovery({
+          transactions,
+          settings,
+          monthPrefix: monthPrefixNow,
+          todayISO: todayISONow,
+          extraMonthExpense: input.amount,
+          extraTodayExpense: isTxToday ? input.amount : 0,
+        });
+        const cur: CurrencyCode = settings?.currency ?? 'XOF';
+        const autoLimit =
+          nextRecovery.newDailyTomorrow > 0
+            ? nextRecovery.newDailyTomorrow
+            : nextRecovery.safeDailyNow;
+
+        if (nextRecovery.status === 'over_today' || nextRecovery.status === 'critical') {
+          const da = UI_COPY.dailyAlerts;
+          recoveryToast =
+            nextRecovery.status === 'critical'
+              ? `${da.criticalTitle[lang]} ${da.autoNewLimitSuffix[lang]} ${formatMoney(0, cur)}`
+              : `${da.overToastPrefix[lang]} ${formatMoney(nextRecovery.overrunToday, cur)} ${da.autoNewLimitSuffix[lang]} ${formatMoney(autoLimit, cur)}`;
+          const pauseLine =
+            nextRecovery.pauseDaysNeeded > 0
+              ? `\n${da.waPauseLine[lang]}: ${nextRecovery.pauseDaysNeeded}`
+              : '';
+          const sideLine =
+            nextRecovery.sideIncomeToOffset > 0
+              ? `\n${da.waSideNeededLine[lang]}: +${formatMoney(nextRecovery.sideIncomeToOffset, cur)}`
+              : '';
+          recoveryWaUrl = triggerWhatsAppAlert({
+            event: 'budget',
+            eventLabel: da.waDailyOverLabel[lang],
+            details: `${da.autoAdjustedLine[lang]} ${formatMoney(autoLimit, cur)}${pauseLine}${sideLine}`,
+            amount: nextRecovery.overrunToday > 0 ? nextRecovery.overrunToday : input.amount,
+            isPositive: false,
+            deltaRemaining,
+          });
+        } else if (nextRecovery.status === 'pace_warn') {
+          const da = UI_COPY.dailyAlerts;
+          recoveryToast = `${da.paceTitle[lang]} — ${da.paceCutHint[lang]} ${formatMoney(nextRecovery.cutPerDay, cur)}`;
+        }
+      } else if (isTxThisMonth && input.type === 'income') {
+        const prevRecovery = computeDailyRecovery({
+          transactions,
+          settings,
+          monthPrefix: monthPrefixNow,
+          todayISO: todayISONow,
+        });
+        const nextRecovery = computeDailyRecovery({
+          transactions,
+          settings,
+          monthPrefix: monthPrefixNow,
+          todayISO: todayISONow,
+          extraMonthIncome: input.amount,
+        });
+        if (prevRecovery.status !== 'on_track' && nextRecovery.status === 'on_track') {
+          const cur: CurrencyCode = settings?.currency ?? 'XOF';
+          const da = UI_COPY.dailyAlerts;
+          recoveryToast = `${da.recoveredToast[lang]} ${formatMoney(nextRecovery.safeDailyNow, cur)}`;
+          recoveryWaUrl = triggerWhatsAppAlert({
+            event: 'budget',
+            eventLabel: da.waRecoveredLabel[lang],
+            details: `${da.autoAdjustedLine[lang]} ${formatMoney(nextRecovery.safeDailyNow, cur)}`,
+            amount: input.amount,
+            isPositive: true,
+            deltaRemaining,
+          });
+        }
+      }
+
+      if (recoveryToast) {
+        showToast(recoveryToast, recoveryWaUrl ?? waUrl);
+      } else if (autoSplitNote) {
+        showToast(autoSplitNote, waUrl);
+      } else if (isSideWork) {
         showToast(UI_COPY.sideWork.addedToast[lang], waUrl);
       } else if (input.type === 'income') {
         showToast(
@@ -1018,6 +1468,36 @@ function MizanApp() {
     if (!uid) return;
     await deleteDebt(uid, debtId);
     showToast(lang === 'en' ? 'Record deleted.' : lang === 'fr' ? 'Enregistrement supprimé.' : 'تم حذف السجل.');
+  };
+
+  const handleCreateAsset = async (input: AssetInput) => {
+    if (!uid) return;
+    await createAsset(uid, input);
+    showToast(UI_COPY.networth.assetSavedToast[lang]);
+  };
+
+  const handleUpdateAsset = async (assetId: string, input: AssetInput) => {
+    if (!uid) return;
+    await updateAsset(uid, assetId, input);
+    showToast(UI_COPY.networth.assetSavedToast[lang]);
+  };
+
+  const handleDeleteAsset = async (assetId: string) => {
+    if (!uid) return;
+    await deleteAsset(uid, assetId);
+    showToast(UI_COPY.networth.assetDeletedToast[lang]);
+  };
+
+  const handleSaveNetWorthSnapshot = async (input: NetWorthSnapshotInput, exists: boolean) => {
+    if (!uid) return;
+    await upsertNetWorthSnapshot(uid, input, exists);
+    showToast(UI_COPY.networth.snapshotSavedToast[lang]);
+  };
+
+  const handleDeleteNetWorthSnapshot = async (snapshotId: string) => {
+    if (!uid) return;
+    await deleteNetWorthSnapshot(uid, snapshotId);
+    showToast(UI_COPY.networth.snapshotDeletedToast[lang]);
   };
 
   const handleSaveGoal = async (input: GoalInput, editingId?: string) => {
@@ -1326,8 +1806,10 @@ function MizanApp() {
             {effectiveSettings.displayName}
           </p>
           <p className="text-xs font-medium text-teal-700 dark:text-teal-400 truncate font-mono-nums mt-0.5">
-            {effectiveSettings.currency} · {effectiveSettings.needsPct}/{effectiveSettings.wantsPct}/
-            {effectiveSettings.savingsPct}
+            {effectiveSettings.currency} ·{' '}
+            {openBudgetMode
+              ? UI_COPY.openBudget.modeOpen[lang]
+              : `${effectiveSettings.needsPct}/${effectiveSettings.wantsPct}/${effectiveSettings.savingsPct}`}
           </p>
         </div>
 
@@ -1478,6 +1960,39 @@ function MizanApp() {
             <LanguageSwitcher lang={lang} onChange={handleChangeLang} />
             <button
               type="button"
+              onClick={() => setAdvisorChatOpen(true)}
+              aria-label={UI_COPY.aiChat.button[lang]}
+              title={UI_COPY.aiChat.button[lang]}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-700 hover:to-teal-700 text-white text-xs font-bold shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{UI_COPY.aiChat.button[lang]}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label={UI_COPY.globalSearch.button[lang]}
+              title={`${UI_COPY.globalSearch.button[lang]} (Ctrl+K)`}
+              className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 hover:border-teal-500 hover:text-teal-700 dark:hover:text-teal-400 transition-colors cursor-pointer shrink-0"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrivacyBlur((prev) => !prev)}
+              aria-label={privacyBlur ? UI_COPY.privacyBlur.show[lang] : UI_COPY.privacyBlur.hide[lang]}
+              title={privacyBlur ? UI_COPY.privacyBlur.show[lang] : UI_COPY.privacyBlur.hide[lang]}
+              aria-pressed={privacyBlur}
+              className={`p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                privacyBlur
+                  ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 hover:border-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-400'
+              }`}
+            >
+              {privacyBlur ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
               onClick={() => setWaModalOpen(true)}
               aria-label={UI_COPY.whatsapp.menuBtn[lang]}
               title={UI_COPY.whatsapp.menuBtn[lang]}
@@ -1516,6 +2031,39 @@ function MizanApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
+          {view !== 'finance' && (() => {
+            const r = computeDailyRecovery({ transactions, settings: effectiveSettings });
+            if (r.status !== 'over_today' && r.status !== 'critical') return null;
+            const autoLimit = r.newDailyTomorrow > 0 ? r.newDailyTomorrow : r.safeDailyNow;
+            return (
+              <div
+                role="alert"
+                className="mb-5 print:hidden rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/95 dark:bg-rose-950/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <p className="text-xs sm:text-sm text-rose-900 dark:text-rose-100 leading-snug">
+                    <strong>
+                      {r.status === 'critical'
+                        ? UI_COPY.dailyAlerts.criticalTitle[lang]
+                        : UI_COPY.dailyAlerts.overTitle[lang]}
+                    </strong>{' '}
+                    — {UI_COPY.dailyAlerts.autoAdjustedLine[lang]}{' '}
+                    <span className="font-mono-nums font-bold">
+                      {formatMoney(autoLimit, effectiveSettings.currency)}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setView('finance')}
+                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {UI_COPY.dailyAlerts.viewPlanBtn[lang]}
+                </button>
+              </div>
+            );
+          })()}
           {loadingData && !settings ? (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -1567,6 +2115,7 @@ function MizanApp() {
                   transactions={transactions}
                   budgets={budgets}
                   wallets={wallets}
+                  goals={goals}
                   onQuickAdd={(input) => handleSaveTransaction(input)}
                   onOpenNew={() => {
                     setEditingTx(null);
@@ -1575,6 +2124,7 @@ function MizanApp() {
                   onOpenScanner={() => setScannerOpen(true)}
                   onOpenVoice={() => setVoiceOpen(true)}
                   onOpenSMS={() => setSmsOpen(true)}
+                  onOpenCsvImport={() => setCsvImportOpen(true)}
                   onEdit={(tx) => {
                     setEditingTx(tx);
                     setTxModalOpen(true);
@@ -1585,6 +2135,17 @@ function MizanApp() {
                   onUpsertBudget={handleUpsertBudget}
                   onDeleteBudget={handleDeleteBudget}
                   onOpenSettings={() => setSettingsModalOpen(true)}
+                  smartRules={smartRules}
+                  onSaveSmartRules={handleSaveSmartRules}
+                  onCarryOverRecurring={handleCarryOverRecurring}
+                  autoCarryRecurring={autoCarryRecurring}
+                  onToggleAutoCarryRecurring={handleToggleAutoCarryRecurring}
+                  openBudgetMode={openBudgetMode}
+                  onToggleOpenBudgetMode={handleToggleOpenBudgetMode}
+                  transfers={transfers}
+                  whatsappPhone={waConfig.fullPhone}
+                  autoSplitConfig={autoSplitConfig}
+                  onSaveAutoSplitConfig={handleSaveAutoSplitConfig}
                 />
               )}
 
@@ -1596,6 +2157,9 @@ function MizanApp() {
                   budgets={budgets}
                   wallets={wallets}
                   goals={goals}
+                  debts={debts}
+                  transfers={transfers}
+                  onOpenAdvisorChat={() => setAdvisorChatOpen(true)}
                 />
               )}
 
@@ -1611,6 +2175,28 @@ function MizanApp() {
                   onDeleteWallet={handleDeleteWallet}
                   onCreateTransfer={handleCreateTransfer}
                   onDeleteTransfer={handleDeleteTransfer}
+                  onLogExpense={(input) => handleSaveTransaction(input)}
+                  onNotify={showToast}
+                />
+              )}
+
+              {view === 'networth' && (
+                <NetWorthView
+                  lang={lang}
+                  settings={effectiveSettings}
+                  wallets={wallets}
+                  transfers={transfers}
+                  transactions={transactions}
+                  assets={assets}
+                  snapshots={netWorthSnapshots}
+                  whatsappPhone={waConfig.fullPhone}
+                  onCreateAsset={handleCreateAsset}
+                  onUpdateAsset={handleUpdateAsset}
+                  onDeleteAsset={handleDeleteAsset}
+                  onSaveSnapshot={handleSaveNetWorthSnapshot}
+                  onDeleteSnapshot={handleDeleteNetWorthSnapshot}
+                  onNavigate={setView}
+                  onNotify={showToast}
                 />
               )}
 
@@ -1632,6 +2218,8 @@ function MizanApp() {
                   lang={lang}
                   settings={effectiveSettings}
                   transactions={transactions}
+                  wallets={wallets}
+                  transfers={transfers}
                 />
               )}
 
@@ -1698,6 +2286,7 @@ function MizanApp() {
         editing={editingTx}
         wallets={wallets}
         currency={effectiveSettings.currency}
+        smartRules={smartRules}
         onSave={handleSaveTransaction}
       />
 
@@ -1817,18 +2406,20 @@ function MizanApp() {
             (s, d) => s + Math.max(0, d.totalAmount - d.paidAmount),
             0
           );
-          const nearBudgetCount = budgets.filter((b) => {
-            if (b.monthlyLimit <= 0) return false;
-            const spent = transactions
-              .filter(
-                (t) =>
-                  t.date.startsWith(monthPrefix) &&
-                  t.type === 'expense' &&
-                  t.category === b.category
-              )
-              .reduce((s, t) => s + t.amount, 0);
-            return spent / b.monthlyLimit >= 0.8;
-          }).length;
+          const nearBudgetCount = openBudgetMode
+            ? 0
+            : budgets.filter((b) => {
+                if (b.monthlyLimit <= 0) return false;
+                const spent = transactions
+                  .filter(
+                    (t) =>
+                      t.date.startsWith(monthPrefix) &&
+                      t.type === 'expense' &&
+                      t.category === b.category
+                  )
+                  .reduce((s, t) => s + t.amount, 0);
+                return spent / b.monthlyLimit >= 0.8;
+              }).length;
           void todayISO;
           return buildFullSummaryMessage({
             lang,
@@ -1851,6 +2442,104 @@ function MizanApp() {
         onClearLog={handleClearWaLog}
         onSendAutoNow={handleSendWaAutoNow}
         onNotify={showToast}
+      />
+
+      <GlobalSearchModal
+        lang={lang}
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        currency={effectiveSettings.currency}
+        transactions={transactions}
+        debts={debts}
+        wallets={wallets}
+        assets={assets}
+        goals={goals}
+        onNavigate={setView}
+        onEditTransaction={(tx) => {
+          setEditingTx(tx);
+          setTxModalOpen(true);
+        }}
+      />
+
+      <AdvisorChatModal
+        open={advisorChatOpen}
+        onClose={() => setAdvisorChatOpen(false)}
+        lang={lang}
+        snapshot={(() => {
+          const monthPrefix = getCurrentMonthPrefix();
+          const recovery = computeDailyRecovery({
+            transactions,
+            settings: effectiveSettings,
+            monthPrefix,
+          });
+          const balances = computeWalletLiveBalances(wallets, transactions, transfers);
+          let walletsTotal = 0;
+          balances.forEach((v) => {
+            if (v > 0) walletsTotal += v;
+          });
+          const catMap = new Map<string, number>();
+          transactions
+            .filter((t) => t.type === 'expense' && t.bucket !== 'savings' && t.date.startsWith(monthPrefix))
+            .forEach((t) => catMap.set(t.category, (catMap.get(t.category) ?? 0) + t.amount));
+          const topCategories = Array.from(catMap.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6)
+            .map(([category, amount]) => ({ category, amount }));
+          const upcomingBills = computeUpcomingBills(transactions, wallets, transfers, monthPrefix);
+          const owedByMe = debts.filter((d) => d.kind === 'owed_by_me' && d.totalAmount > d.paidAmount);
+          const owedToMe = debts.filter((d) => d.kind === 'owed_to_me' && d.totalAmount > d.paidAmount);
+          return {
+            currency: effectiveSettings.currency,
+            month: monthPrefix,
+            income: recovery.baseMonthly + recovery.sideWorkIncome,
+            baseIncome: recovery.baseMonthly,
+            sideWorkIncome: recovery.sideWorkIncome,
+            spent: recovery.monthExpense,
+            savingsLogged: recovery.monthSavings,
+            remainingCash: recovery.remainingCash,
+            safeDailyLimit: Math.round(recovery.safeDailyNow),
+            dailyPace: Math.round(recovery.dailyPace),
+            todaySpent: recovery.todaySpent,
+            daysLeft: recovery.daysLeft,
+            walletsTotal: Math.round(walletsTotal),
+            walletsCount: wallets.length,
+            topCategories,
+            upcomingBillsCount: upcomingBills.length,
+            upcomingBillsTotal: upcomingBills.reduce((s, b) => s + b.amount, 0),
+            debtsOwedByMeTotal: owedByMe.reduce((s, d) => s + Math.max(0, d.totalAmount - d.paidAmount), 0),
+            debtsOwedByMeCount: owedByMe.length,
+            debtsOwedToMeTotal: owedToMe.reduce((s, d) => s + Math.max(0, d.totalAmount - d.paidAmount), 0),
+            goals: goals.slice(0, 6).map((g) => ({
+              title: g.title,
+              current: g.currentAmount,
+              target: g.targetAmount,
+            })),
+            customAssetsTotal: assets.reduce((s, a) => s + Math.max(0, a.currentValue), 0),
+          };
+        })()}
+      />
+
+      <CsvImportModal
+        lang={lang}
+        open={csvImportOpen}
+        onClose={() => setCsvImportOpen(false)}
+        currency={effectiveSettings.currency}
+        existingTransactions={transactions}
+        wallets={wallets}
+        onImportBatch={handleImportCsvBatch}
+        onNotify={showToast}
+      />
+
+      <FloatingQuickAdd
+        lang={lang}
+        currency={effectiveSettings.currency}
+        wallets={wallets}
+        smartRules={smartRules}
+        onQuickAdd={(input) => handleSaveTransaction(input)}
+        onOpenFullModal={() => {
+          setEditingTx(null);
+          setTxModalOpen(true);
+        }}
       />
 
       <OfflineIndicator lang={lang} />

@@ -11,6 +11,8 @@ import {
 import {
   DATE_PATTERN,
   LIMITS,
+  MONTH_PATTERN,
+  type AssetCategory,
   type BudgetBucket,
   type BudgetSpace,
   type CurrencyCode,
@@ -791,6 +793,116 @@ export async function deleteDebt(uid: string, debtId: string): Promise<void> {
   const path = `users/${uid}/debts/${debtId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'debts', debtId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Assets & Net Worth Snapshots ---
+
+export interface AssetInput {
+  name: string;
+  category: AssetCategory;
+  currentValue: number;
+  purchaseValue: number;
+  acquiredDate: string;
+  notes: string;
+}
+
+export async function createAsset(uid: string, input: AssetInput): Promise<void> {
+  const path = `users/${uid}/assets`;
+  try {
+    await addDoc(collection(db, 'users', uid, 'assets'), {
+      ownerId: uid,
+      name: clampString(input.name, 100),
+      category: input.category,
+      currentValue: clampNumber(input.currentValue, 0, LIMITS.MAX_AMOUNT),
+      purchaseValue: clampNumber(input.purchaseValue, 0, LIMITS.MAX_AMOUNT),
+      acquiredDate: ensureDate(input.acquiredDate),
+      notes: clampString(input.notes || '', 400),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAsset(uid: string, assetId: string, input: AssetInput): Promise<void> {
+  const path = `users/${uid}/assets/${assetId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'assets', assetId), {
+      name: clampString(input.name, 100),
+      category: input.category,
+      currentValue: clampNumber(input.currentValue, 0, LIMITS.MAX_AMOUNT),
+      purchaseValue: clampNumber(input.purchaseValue, 0, LIMITS.MAX_AMOUNT),
+      acquiredDate: ensureDate(input.acquiredDate),
+      notes: clampString(input.notes || '', 400),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAsset(uid: string, assetId: string): Promise<void> {
+  const path = `users/${uid}/assets/${assetId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'assets', assetId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface NetWorthSnapshotInput {
+  month: string;
+  walletsTotal: number;
+  goalsTotal: number;
+  customAssetsTotal: number;
+  receivablesTotal: number;
+  assetsTotal: number;
+  liabilitiesTotal: number;
+  netWorth: number;
+}
+
+export async function upsertNetWorthSnapshot(
+  uid: string,
+  input: NetWorthSnapshotInput,
+  exists: boolean
+): Promise<void> {
+  const safeMonth = MONTH_PATTERN.test(input.month) ? input.month : getTodayISO().slice(0, 7);
+  const path = `users/${uid}/netWorthSnapshots/${safeMonth}`;
+  const metrics = {
+    walletsTotal: clampNumber(input.walletsTotal, -LIMITS.MAX_AMOUNT, LIMITS.MAX_AMOUNT),
+    goalsTotal: clampNumber(input.goalsTotal, 0, LIMITS.MAX_AMOUNT),
+    customAssetsTotal: clampNumber(input.customAssetsTotal, 0, LIMITS.MAX_AMOUNT),
+    receivablesTotal: clampNumber(input.receivablesTotal, 0, LIMITS.MAX_AMOUNT),
+    assetsTotal: clampNumber(input.assetsTotal, -LIMITS.MAX_AMOUNT, LIMITS.MAX_AMOUNT * 4),
+    liabilitiesTotal: clampNumber(input.liabilitiesTotal, 0, LIMITS.MAX_AMOUNT),
+    netWorth: clampNumber(input.netWorth, -LIMITS.MAX_AMOUNT * 2, LIMITS.MAX_AMOUNT * 4),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const ref = doc(db, 'users', uid, 'netWorthSnapshots', safeMonth);
+    if (exists) {
+      await updateDoc(ref, metrics);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        month: safeMonth,
+        ...metrics,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteNetWorthSnapshot(uid: string, snapshotId: string): Promise<void> {
+  const path = `users/${uid}/netWorthSnapshots/${snapshotId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'netWorthSnapshots', snapshotId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

@@ -10,7 +10,12 @@ import {
   YAxis,
 } from 'recharts';
 import { Printer } from 'lucide-react';
-import type { TransactionItem, UserSettings } from '../types';
+import type {
+  TransactionItem,
+  UserSettings,
+  WalletAccount,
+  WalletTransfer,
+} from '../types';
 import {
   formatArabicDate,
   formatMoney,
@@ -24,11 +29,14 @@ import {
   UI_COPY,
   type Lang,
 } from '../i18n/translations';
+import { YearlySummaryZakatCard } from './YearlySummaryZakatCard';
 
 interface ReportsViewProps {
   lang: Lang;
   settings: UserSettings;
   transactions: TransactionItem[];
+  wallets?: WalletAccount[];
+  transfers?: WalletTransfer[];
 }
 
 function getPreviousMonthPrefix(monthPrefix: string): string {
@@ -55,7 +63,13 @@ function pctDelta(curr: number, prev: number): string {
   return `${sign}${pct.toFixed(0)}%`;
 }
 
-export function ReportsView({ lang, settings, transactions }: ReportsViewProps) {
+export function ReportsView({
+  lang,
+  settings,
+  transactions,
+  wallets = [],
+  transfers = [],
+}: ReportsViewProps) {
   const r = UI_COPY.reports;
   const dir = LANG_META[lang].dir;
   const currentMonth = getCurrentMonthPrefix();
@@ -353,6 +367,14 @@ export function ReportsView({ lang, settings, transactions }: ReportsViewProps) 
           </table>
         </section>
       )}
+
+      <YearlySummaryZakatCard
+        lang={lang}
+        settings={settings}
+        transactions={transactions}
+        wallets={wallets}
+        transfers={transfers}
+      />
     </div>
   );
 }

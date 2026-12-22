@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Banknote,
   Building2,
+  Coins,
   Pencil,
   Plus,
   Smartphone,
@@ -17,9 +18,15 @@ import {
   type WalletTransfer,
   type WalletType,
 } from '../types';
-import { formatArabicDate, formatMoney, getTodayISO } from '../lib/formatters';
-import type { TransferInput, WalletInput } from '../lib/firestoreService';
+import {
+  formatArabicDate,
+  formatMoney,
+  getCurrentMonthPrefix,
+  getTodayISO,
+} from '../lib/formatters';
+import type { TransactionInput, TransferInput, WalletInput } from '../lib/firestoreService';
 import { UI_COPY, type Lang } from '../i18n/translations';
+import { RemittanceTrackerCard } from './RemittanceTrackerCard';
 
 interface WalletsViewProps {
   lang: Lang;
@@ -32,6 +39,8 @@ interface WalletsViewProps {
   onDeleteWallet: (walletId: string) => Promise<void>;
   onCreateTransfer: (input: TransferInput) => Promise<void>;
   onDeleteTransfer: (transferId: string) => Promise<void>;
+  onLogExpense?: (input: TransactionInput) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 const WALLET_TYPE_ORDER: WalletType[] = [
@@ -129,6 +138,8 @@ export function WalletsView({
   onDeleteWallet,
   onCreateTransfer,
   onDeleteTransfer,
+  onLogExpense,
+  onNotify,
 }: WalletsViewProps) {
   const wCopy = UI_COPY.wallets;
   const cm = UI_COPY.common;
@@ -196,6 +207,36 @@ export function WalletsView({
     wallets.forEach((w) => map.set(w.id, w.name));
     return map;
   }, [wallets]);
+
+  const feeStats = useMemo(() => {
+    const currentMonth = getCurrentMonthPrefix();
+    const currentYear = currentMonth.slice(0, 4);
+    let monthFees = 0;
+    let yearFees = 0;
+    let allTimeFees = 0;
+    let feeCount = 0;
+    const byWallet = new Map<string, { name: string; fees: number; amount: number; count: number }>();
+
+    transfers.forEach((tr) => {
+      if (tr.fee <= 0) return;
+      feeCount += 1;
+      allTimeFees += tr.fee;
+      if (tr.date.startsWith(currentYear)) yearFees += tr.fee;
+      if (tr.date.startsWith(currentMonth)) monthFees += tr.fee;
+      const wName = walletNameMap.get(tr.fromWalletId) ?? '—';
+      const prev = byWallet.get(tr.fromWalletId);
+      if (prev) {
+        prev.fees += tr.fee;
+        prev.amount += tr.amount;
+        prev.count += 1;
+      } else {
+        byWallet.set(tr.fromWalletId, { name: wName, fees: tr.fee, amount: tr.amount, count: 1 });
+      }
+    });
+
+    const breakdown = Array.from(byWallet.values()).sort((a, b) => b.fees - a.fees);
+    return { monthFees, yearFees, allTimeFees, feeCount, breakdown };
+  }, [transfers, walletNameMap]);
 
   const openNewWallet = (preset?: { type: WalletType; name?: string }) => {
     setEditingId(null);
@@ -462,6 +503,90 @@ export function WalletsView({
         </section>
       )}
 
+      {/* Hidden Transfer Fees Tracker */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <Coins className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                {UI_COPY.transferFees.title[lang]}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {UI_COPY.transferFees.subtitle[lang]}
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono-nums font-semibold text-slate-500 dark:text-slate-400">
+            {feeStats.feeCount} {UI_COPY.transferFees.paidTransfers[lang]}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 p-4">
+            <p className="text-xs text-amber-800 dark:text-amber-300">
+              {UI_COPY.transferFees.monthFees[lang]}
+            </p>
+            <p className="font-mono-nums text-2xl font-bold text-amber-950 dark:text-amber-100 mt-1">
+              {formatMoney(feeStats.monthFees, settings.currency)}
+            </p>
+          </div>
+          <div className="rounded-xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/60 p-4">
+            <p className="text-xs text-rose-800 dark:text-rose-300">
+              {UI_COPY.transferFees.yearFees[lang]}
+            </p>
+            <p className="font-mono-nums text-2xl font-bold text-rose-950 dark:text-rose-100 mt-1">
+              {formatMoney(feeStats.yearFees, settings.currency)}
+            </p>
+          </div>
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {UI_COPY.transferFees.allTimeFees[lang]}
+            </p>
+            <p className="font-mono-nums text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+              {formatMoney(feeStats.allTimeFees, settings.currency)}
+            </p>
+          </div>
+        </div>
+
+        {feeStats.breakdown.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {UI_COPY.transferFees.empty[lang]}
+          </p>
+        ) : (
+          <div className="space-y-2.5 pt-1">
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {UI_COPY.transferFees.byWallet[lang]}
+            </p>
+            {feeStats.breakdown.map((b) => {
+              const share = feeStats.allTimeFees > 0 ? (b.fees / feeStats.allTimeFees) * 100 : 0;
+              const ratePct = b.amount > 0 ? (b.fees / b.amount) * 100 : 0;
+              return (
+                <div key={b.name} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                      {b.name}{' '}
+                      <span className="text-slate-400 font-mono-nums">
+                        ({b.count} · {ratePct.toFixed(1)}%)
+                      </span>
+                    </span>
+                    <span className="font-mono-nums font-semibold text-rose-600 dark:text-rose-400 shrink-0">
+                      {formatMoney(b.fees, settings.currency)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-rose-500"
+                      style={{ width: `${Math.min(100, share)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
           <div className="flex items-center gap-2 mb-4">
@@ -630,6 +755,14 @@ export function WalletsView({
           )}
         </div>
       </section>
+
+      <RemittanceTrackerCard
+        lang={lang}
+        uid={settings.ownerId}
+        currency={settings.currency}
+        onLogExpense={onLogExpense}
+        onNotify={(msg) => onNotify?.(msg)}
+      />
     </div>
   );
 }

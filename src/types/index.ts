@@ -12,10 +12,12 @@ export type FocusMode = 'pomodoro' | 'deep' | 'custom';
 export type WalletType = 'cash' | 'bank' | 'wave' | 'orange_money' | 'mtn_momo' | 'moov_money' | 'other';
 export type DebtKind = 'owed_by_me' | 'owed_to_me' | 'tontine';
 export type BudgetSpace = 'personal' | 'family' | 'work';
-export type AppView = 'overview' | 'finance' | 'wallets' | 'debts' | 'insights' | 'reports' | 'goals' | 'work' | 'playbook';
+export type AssetCategory = 'real_estate' | 'vehicle' | 'gold' | 'investment' | 'business' | 'electronics' | 'other';
+export type AppView = 'overview' | 'finance' | 'wallets' | 'networth' | 'debts' | 'insights' | 'reports' | 'goals' | 'work' | 'playbook';
 
 export const ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
 export const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+export const MONTH_PATTERN = /^\d{4}-\d{2}$/;
 
 export const LIMITS = {
   DISPLAY_NAME_MAX: 80,
@@ -213,6 +215,34 @@ export interface DebtRecord {
   monthlyInstallment: number;
   dueDate: string;
   notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AssetItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  category: AssetCategory;
+  currentValue: number;
+  purchaseValue: number;
+  acquiredDate: string;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface NetWorthSnapshot {
+  id: string;
+  ownerId: string;
+  month: string;
+  walletsTotal: number;
+  goalsTotal: number;
+  customAssetsTotal: number;
+  receivablesTotal: number;
+  assetsTotal: number;
+  liabilitiesTotal: number;
+  netWorth: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

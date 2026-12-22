@@ -39,6 +39,10 @@ service cloud.firestore {
       return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
+    function isMonthString(val) {
+      return val is string && val.size() == 7 && val.matches('^\\d{4}-\\d{2}$');
+    }
+
     // --- Validation Blueprints ---
     function isValidUserSettings(data, userId) {
       return data.ownerId is string
@@ -220,6 +224,51 @@ service cloud.firestore {
         && isDateString(data.dueDate)
         && data.notes is string
         && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAsset(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 100
+        && data.category in ['real_estate', 'vehicle', 'gold', 'investment', 'business', 'electronics', 'other']
+        && data.currentValue is number
+        && data.currentValue >= 0 && data.currentValue <= 100000000
+        && data.purchaseValue is number
+        && data.purchaseValue >= 0 && data.purchaseValue <= 100000000
+        && isDateString(data.acquiredDate)
+        && data.notes is string
+        && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNetWorthSnapshot(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isMonthString(data.month)
+        && data.walletsTotal is number
+        && data.walletsTotal >= -100000000 && data.walletsTotal <= 100000000
+        && data.goalsTotal is number
+        && data.goalsTotal >= 0 && data.goalsTotal <= 100000000
+        && data.customAssetsTotal is number
+        && data.customAssetsTotal >= 0 && data.customAssetsTotal <= 100000000
+        && data.receivablesTotal is number
+        && data.receivablesTotal >= 0 && data.receivablesTotal <= 100000000
+        && data.assetsTotal is number
+        && data.assetsTotal >= -100000000 && data.assetsTotal <= 400000000
+        && data.liabilitiesTotal is number
+        && data.liabilitiesTotal >= 0 && data.liabilitiesTotal <= 100000000
+        && data.netWorth is number
+        && data.netWorth >= -200000000 && data.netWorth <= 400000000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -417,6 +466,55 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['kind', 'personName', 'title', 'totalAmount', 'paidAmount', 'monthlyInstallment', 'dueDate', 'notes', 'updatedAt'])
           );
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(debtId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Assets Subcollection (physical & investment holdings)
+      match /assets/{assetId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(assetId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(assetId)
+          && isValidAsset(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'name', 'category', 'currentValue', 'purchaseValue', 'acquiredDate', 'notes', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'name', 'category', 'currentValue', 'purchaseValue', 'acquiredDate', 'notes', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(assetId)
+          && isValidAsset(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'currentValue', 'purchaseValue', 'acquiredDate', 'notes', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(assetId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Monthly Net Worth Snapshots Subcollection (keyed by YYYY-MM)
+      match /netWorthSnapshots/{snapshotId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(snapshotId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(snapshotId)
+          && isMonthString(snapshotId)
+          && isValidNetWorthSnapshot(incoming(), userId)
+          && incoming().month == snapshotId
+          && incoming().keys().hasAll(['ownerId', 'month', 'walletsTotal', 'goalsTotal', 'customAssetsTotal', 'receivablesTotal', 'assetsTotal', 'liabilitiesTotal', 'netWorth', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'month', 'walletsTotal', 'goalsTotal', 'customAssetsTotal', 'receivablesTotal', 'assetsTotal', 'liabilitiesTotal', 'netWorth', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(snapshotId)
+          && isMonthString(snapshotId)
+          && isValidNetWorthSnapshot(incoming(), userId)
+          && incoming().month == snapshotId
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().month == existing().month
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['walletsTotal', 'goalsTotal', 'customAssetsTotal', 'receivablesTotal', 'assetsTotal', 'liabilitiesTotal', 'netWorth', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(snapshotId) && existing().ownerId == request.auth.uid;
       }
     }
   }

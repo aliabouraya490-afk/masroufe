@@ -11,10 +11,12 @@ import {
 import { auth } from '../lib/firebase';
 import type {
   CategoryBudget,
+  DebtRecord,
   SavingsGoal,
   TransactionItem,
   UserSettings,
   WalletAccount,
+  WalletTransfer,
 } from '../types';
 import {
   formatArabicDate,
@@ -25,6 +27,8 @@ import {
 } from '../lib/formatters';
 import { LANG_META, translateCategory, UI_COPY, type Lang } from '../i18n/translations';
 import { RunwayAndInflationPanel } from './RunwayAndInflationPanel';
+import { FinancialHealthScoreCard } from './FinancialHealthScoreCard';
+import { CashflowAnomalyCard } from './CashflowAnomalyCard';
 
 interface InsightsViewProps {
   lang: Lang;
@@ -33,6 +37,9 @@ interface InsightsViewProps {
   budgets: CategoryBudget[];
   wallets?: WalletAccount[];
   goals?: SavingsGoal[];
+  debts?: DebtRecord[];
+  transfers?: WalletTransfer[];
+  onOpenAdvisorChat?: () => void;
 }
 
 interface AdvisorLeak {
@@ -70,6 +77,9 @@ export function InsightsView({
   budgets,
   wallets = [],
   goals = [],
+  debts = [],
+  transfers = [],
+  onOpenAdvisorChat,
 }: InsightsViewProps) {
   const hm = UI_COPY.heatmap;
   const adv = UI_COPY.advisor;
@@ -292,6 +302,24 @@ export function InsightsView({
 
   return (
     <div dir={dir} className="space-y-6">
+      <FinancialHealthScoreCard
+        lang={lang}
+        settings={settings}
+        transactions={transactions}
+        wallets={wallets}
+        transfers={transfers}
+        debts={debts}
+        onOpenAdvisorChat={onOpenAdvisorChat}
+      />
+
+      <CashflowAnomalyCard
+        lang={lang}
+        settings={settings}
+        transactions={transactions}
+        wallets={wallets}
+        transfers={transfers}
+      />
+
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 p-6 shadow-sm space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">

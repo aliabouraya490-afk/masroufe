@@ -9,6 +9,7 @@ import {
 import { formatArabicDate, formatMoney, getOffsetDateISO, getTodayISO } from '../lib/formatters';
 import type { DebtInput } from '../lib/firestoreService';
 import { ModalShell } from './Modals';
+import { DebtPayoffEngineCard } from './DebtPayoffEngineCard';
 import { UI_COPY, type Lang } from '../i18n/translations';
 
 interface DebtsViewProps {
@@ -638,6 +639,8 @@ export function DebtsView({
           </div>
         )}
       </ModalShell>
+
+      <DebtPayoffEngineCard lang={lang} settings={settings} debts={visibleDebts} />
     </div>
   );
 }

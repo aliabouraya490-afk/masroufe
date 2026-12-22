@@ -403,6 +403,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "kind", "personName", "title", "totalAmount", "paidAmount", "monthlyInstallment", "dueDate", "notes", "createdAt", "updatedAt"]
+    },
+    "AssetItem": {
+      "title": "AssetItem",
+      "description": "Physical or investment asset owned by the user for true net worth calculation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["real_estate", "vehicle", "gold", "investment", "business", "electronics", "other"] },
+        "currentValue": { "type": "number" },
+        "purchaseValue": { "type": "number" },
+        "acquiredDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "currentValue", "purchaseValue", "acquiredDate", "notes", "createdAt", "updatedAt"]
+    },
+    "NetWorthSnapshot": {
+      "title": "NetWorthSnapshot",
+      "description": "Monthly net worth snapshot keyed by YYYY-MM.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "month": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "walletsTotal": { "type": "number" },
+        "goalsTotal": { "type": "number" },
+        "customAssetsTotal": { "type": "number" },
+        "receivablesTotal": { "type": "number" },
+        "assetsTotal": { "type": "number" },
+        "liabilitiesTotal": { "type": "number" },
+        "netWorth": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "month", "walletsTotal", "goalsTotal", "customAssetsTotal", "receivablesTotal", "assetsTotal", "liabilitiesTotal", "netWorth", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -459,6 +495,18 @@
         "$ref": "#/entities/DebtRecord"
       },
       "description": "User-scoped debts, installments, and tontine records."
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": {
+        "$ref": "#/entities/AssetItem"
+      },
+      "description": "User-scoped physical and investment assets."
+    },
+    "/users/{userId}/netWorthSnapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/NetWorthSnapshot"
+      },
+      "description": "User-scoped monthly net worth history snapshots keyed by YYYY-MM."
     }
   }
 }
