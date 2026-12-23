@@ -21,6 +21,9 @@ export default defineConfig(() => {
           theme_color: '#0f766e',
           background_color: '#020617',
           display: 'standalone',
+          lang: 'ar',
+          dir: 'rtl',
+          orientation: 'portrait',
           start_url: '/',
           scope: '/',
           icons: [
@@ -46,6 +49,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           runtimeCaching: [
             {

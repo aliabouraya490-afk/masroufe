@@ -13,9 +13,18 @@ interface AdvisorChatModalProps {
   onClose: () => void;
   lang: Lang;
   snapshot: Record<string, unknown>;
+  initialQuestion?: string | null;
+  onInitialQuestionConsumed?: () => void;
 }
 
-export function AdvisorChatModal({ open, onClose, lang, snapshot }: AdvisorChatModalProps) {
+export function AdvisorChatModal({
+  open,
+  onClose,
+  lang,
+  snapshot,
+  initialQuestion,
+  onInitialQuestionConsumed,
+}: AdvisorChatModalProps) {
   const ac = UI_COPY.aiChat;
   const dir = LANG_META[lang].dir;
 
@@ -26,6 +35,15 @@ export function AdvisorChatModal({ open, onClose, lang, snapshot }: AdvisorChatM
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastAutoSentRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.length === 1 && prev[0].role === 'assistant'
+        ? [{ role: 'assistant', text: ac.welcome[lang] }]
+        : prev
+    );
+  }, [lang, ac.welcome]);
 
   useEffect(() => {
     if (open) {
@@ -33,9 +51,48 @@ export function AdvisorChatModal({ open, onClose, lang, snapshot }: AdvisorChatM
     }
   }, [open, messages, loading]);
 
+  useEffect(() => {
+    if (!open) {
+      lastAutoSentRef.current = null;
+      return;
+    }
+    const q = initialQuestion?.trim();
+    if (q && lastAutoSentRef.current !== q && !loading) {
+      lastAutoSentRef.current = q;
+      onInitialQuestionConsumed?.();
+      void sendQuestion(q);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialQuestion]);
+
   if (!open) return null;
 
   const quickQuestions = [ac.q1[lang], ac.q2[lang], ac.q3[lang], ac.q4[lang]];
+
+  const formatAdvisorError = (code?: string, status?: number) => {
+    if (code === 'GEMINI_KEY_MISSING' || status === 503) {
+      return lang === 'ar'
+        ? 'مفتاح خدمة المستشار الذكي غير مفعّل على الخادم حالياً.'
+        : lang === 'fr'
+          ? 'La clé du conseiller IA n’est pas configurée sur le serveur.'
+          : 'The AI advisor key is not configured on the server yet.';
+    }
+    if (code === 'UNAUTHORIZED' || status === 401) {
+      return lang === 'ar'
+        ? 'انتهت صلاحية جلسة الدخول — سجّل خروجك ثم ادخل مجدداً وجرّب مرة أخرى.'
+        : lang === 'fr'
+          ? 'Session expirée — reconnectez-vous et réessayez.'
+          : 'Session expired — please sign in again and retry.';
+    }
+    if (status === 404) {
+      return lang === 'ar'
+        ? 'خدمة المستشار الذكي غير متاحة على هذه النسخة — انشر التحديث الأخير (Publish) ثم أعد المحاولة.'
+        : lang === 'fr'
+          ? 'Route du conseiller indisponible — publiez la dernière version et réessayez.'
+          : 'Advisor endpoint unavailable on this deployment — publish the latest build and retry.';
+    }
+    return ac.errorMsg[lang];
+  };
 
   const sendQuestion = async (rawQuestion: string) => {
     const question = rawQuestion.trim();
@@ -47,12 +104,10 @@ export function AdvisorChatModal({ open, onClose, lang, snapshot }: AdvisorChatM
     setInput('');
     setLoading(true);
 
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        setError(ac.errorMsg[lang]);
-        return;
-      }
+    const postOnce = async (forceRefresh: boolean) => {
+      const user = auth.currentUser;
+      if (!user) return { ok: false, status: 401, data: { error: 'UNAUTHORIZED' } as { reply?: string; error?: string } };
+      const token = await user.getIdToken(forceRefresh);
       const resp = await fetch('/api/advisor-chat', {
         method: 'POST',
         headers: {
@@ -66,12 +121,25 @@ export function AdvisorChatModal({ open, onClose, lang, snapshot }: AdvisorChatM
           lang,
         }),
       });
-      const data = (await resp.json()) as { reply?: string; error?: string };
-      if (!resp.ok || !data.reply) {
-        setError(ac.errorMsg[lang]);
+      let data: { reply?: string; error?: string } = {};
+      try {
+        data = (await resp.json()) as { reply?: string; error?: string };
+      } catch {
+        data = {};
+      }
+      return { ok: resp.ok, status: resp.status, data };
+    };
+
+    try {
+      let result = await postOnce(false);
+      if (result.status === 401 && auth.currentUser) {
+        result = await postOnce(true);
+      }
+      if (!result.ok || !result.data.reply) {
+        setError(formatAdvisorError(result.data.error, result.status));
         return;
       }
-      setMessages((prev) => [...prev, { role: 'assistant', text: data.reply as string }]);
+      setMessages((prev) => [...prev, { role: 'assistant', text: result.data.reply as string }]);
     } catch {
       setError(ac.errorMsg[lang]);
     } finally {

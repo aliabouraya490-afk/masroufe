@@ -275,6 +275,7 @@ function MizanApp() {
   const [openBudgetMode, setOpenBudgetMode] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [advisorChatOpen, setAdvisorChatOpen] = useState(false);
+  const [advisorInitialQuestion, setAdvisorInitialQuestion] = useState<string | null>(null);
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [autoSplitConfig, setAutoSplitConfig] = useState<AutoSplitConfig>(DEFAULT_AUTO_SPLIT);
   const autoCarryRanRef = useRef<string | null>(null);
@@ -1517,22 +1518,48 @@ function MizanApp() {
     showToast(lang === 'en' ? 'Goal saved.' : lang === 'fr' ? 'Objectif enregistré.' : 'تم حفظ الهدف.');
   };
 
-  const handleContributeGoal = async (goalId: string, newCurrentAmount: number) => {
+  const handleContributeGoal = async (
+    goalId: string,
+    newCurrentAmount: number,
+    note?: string
+  ) => {
     if (!uid) return;
     const goal = goals.find((g) => g.id === goalId);
-    const delta = goal ? Math.max(0, newCurrentAmount - goal.currentAmount) : newCurrentAmount;
-    await contributeToGoal(uid, goalId, newCurrentAmount);
+    const clampedNext = Math.max(0, newCurrentAmount);
+    const isWithdraw = goal ? clampedNext < goal.currentAmount : false;
+    const delta = goal ? Math.abs(clampedNext - goal.currentAmount) : clampedNext;
+    await contributeToGoal(uid, goalId, clampedNext);
+    const detailsText = [goal ? goal.title : goalId, note?.trim()].filter(Boolean).join(' — ');
     const waUrl = triggerWhatsAppAlert({
       event: 'goal',
-      eventLabel: lang === 'en' ? 'Goal Deposit' : lang === 'fr' ? 'Dépôt objectif' : 'إيداع في هدف ادخار',
-      details: goal ? goal.title : goalId,
+      eventLabel: isWithdraw
+        ? lang === 'en'
+          ? 'Savings Withdrawal'
+          : lang === 'fr'
+            ? 'Retrait épargne'
+            : 'سحب / استعمال من المدخرات'
+        : lang === 'en'
+          ? 'Goal Deposit'
+          : lang === 'fr'
+            ? 'Dépôt objectif'
+            : 'إيداع في هدف ادخار',
+      details: detailsText,
       amount: delta,
-      isPositive: true,
+      isPositive: !isWithdraw,
     });
-    showToast(
-      lang === 'en' ? 'Deposit added.' : lang === 'fr' ? 'Dépôt ajouté.' : 'تمت إضافة المبلغ.',
-      waUrl
-    );
+    const remainingAfter = goal ? Math.max(0, goal.targetAmount - clampedNext) : 0;
+    const toastMsg = isWithdraw
+      ? lang === 'en'
+        ? `Withdrawn from savings. Still needed: ${formatMoney(remainingAfter, effectiveSettings.currency)}`
+        : lang === 'fr'
+          ? `Retrait enregistré. Reste : ${formatMoney(remainingAfter, effectiveSettings.currency)}`
+          : `تم سحب المبلغ من المدخرات. المتبقي للهدف: ${formatMoney(remainingAfter, effectiveSettings.currency)}`
+      : lang === 'en'
+        ? `Deposit added. Still needed: ${formatMoney(remainingAfter, effectiveSettings.currency)}`
+        : lang === 'fr'
+          ? `Dépôt ajouté. Reste : ${formatMoney(remainingAfter, effectiveSettings.currency)}`
+          : `تمت إضافة المبلغ. المتبقي للهدف: ${formatMoney(remainingAfter, effectiveSettings.currency)}`;
+    showToast(toastMsg, waUrl);
   };
 
   const handleDeleteGoal = async (goalId: string) => {
@@ -2239,6 +2266,10 @@ function MizanApp() {
                   }}
                   onContribute={handleContributeGoal}
                   onDelete={handleDeleteGoal}
+                  onAskAdvisor={(q) => {
+                    setAdvisorInitialQuestion(q ?? null);
+                    setAdvisorChatOpen(true);
+                  }}
                 />
               )}
 
@@ -2463,8 +2494,13 @@ function MizanApp() {
 
       <AdvisorChatModal
         open={advisorChatOpen}
-        onClose={() => setAdvisorChatOpen(false)}
+        onClose={() => {
+          setAdvisorChatOpen(false);
+          setAdvisorInitialQuestion(null);
+        }}
         lang={lang}
+        initialQuestion={advisorInitialQuestion}
+        onInitialQuestionConsumed={() => setAdvisorInitialQuestion(null)}
         snapshot={(() => {
           const monthPrefix = getCurrentMonthPrefix();
           const recovery = computeDailyRecovery({
@@ -2488,6 +2524,32 @@ function MizanApp() {
           const upcomingBills = computeUpcomingBills(transactions, wallets, transfers, monthPrefix);
           const owedByMe = debts.filter((d) => d.kind === 'owed_by_me' && d.totalAmount > d.paidAmount);
           const owedToMe = debts.filter((d) => d.kind === 'owed_to_me' && d.totalAmount > d.paidAmount);
+          const nowMs = new Date().setHours(0, 0, 0, 0);
+          const enrichedGoals = goals.slice(0, 10).map((g) => {
+            const remaining = Math.max(0, g.targetAmount - g.currentAmount);
+            let daysLeft = 0;
+            if (/^\d{4}-\d{2}-\d{2}$/.test(g.deadline)) {
+              const [y, m, d] = g.deadline.split('-').map(Number);
+              daysLeft = Math.round((new Date(y, m - 1, d).getTime() - nowMs) / 86400000);
+            }
+            const requiredMonthly =
+              remaining > 0 && daysLeft > 0 ? Math.ceil(remaining / Math.max(1, daysLeft / 30)) : 0;
+            const requiredDaily = remaining > 0 && daysLeft > 0 ? Math.ceil(remaining / daysLeft) : 0;
+            return {
+              title: g.title,
+              category: g.category,
+              current: g.currentAmount,
+              target: g.targetAmount,
+              remaining,
+              deadline: g.deadline,
+              daysLeft,
+              monthlyContribution: g.monthlyContribution,
+              requiredMonthly,
+              requiredDaily,
+            };
+          });
+          const totalSavedGoals = goals.reduce((s, g) => s + g.currentAmount, 0);
+          const totalTargetGoals = goals.reduce((s, g) => s + g.targetAmount, 0);
           return {
             currency: effectiveSettings.currency,
             month: monthPrefix,
@@ -2509,11 +2571,10 @@ function MizanApp() {
             debtsOwedByMeTotal: owedByMe.reduce((s, d) => s + Math.max(0, d.totalAmount - d.paidAmount), 0),
             debtsOwedByMeCount: owedByMe.length,
             debtsOwedToMeTotal: owedToMe.reduce((s, d) => s + Math.max(0, d.totalAmount - d.paidAmount), 0),
-            goals: goals.slice(0, 6).map((g) => ({
-              title: g.title,
-              current: g.currentAmount,
-              target: g.targetAmount,
-            })),
+            totalSavedGoals,
+            totalTargetGoals,
+            totalRemainingToGoals: Math.max(0, totalTargetGoals - totalSavedGoals),
+            goals: enrichedGoals,
             customAssetsTotal: assets.reduce((s, a) => s + Math.max(0, a.currentValue), 0),
           };
         })()}

@@ -266,8 +266,8 @@ export function InsightsView({
       spaceBreakdown,
     };
 
-    try {
-      const token = await user.getIdToken();
+    const postAudit = async (forceRefresh: boolean) => {
+      const token = await user.getIdToken(forceRefresh);
       const resp = await fetch('/api/smart-advisor', {
         method: 'POST',
         headers: {
@@ -276,14 +276,27 @@ export function InsightsView({
         },
         body: JSON.stringify({ summary, lang }),
       });
-      const data = (await resp.json()) as AdvisorResult & { error?: string };
-      if (!resp.ok) {
+      let data = {} as AdvisorResult & { error?: string };
+      try {
+        data = (await resp.json()) as AdvisorResult & { error?: string };
+      } catch {
+        data = {} as AdvisorResult & { error?: string };
+      }
+      return { ok: resp.ok, status: resp.status, data };
+    };
+
+    try {
+      let res = await postAudit(false);
+      if (res.status === 401) {
+        res = await postAudit(true);
+      }
+      if (!res.ok) {
         setAuditError(
-          data.error === 'GEMINI_KEY_MISSING' ? adv.errKeyMissing[lang] : adv.errFailed[lang]
+          res.data.error === 'GEMINI_KEY_MISSING' ? adv.errKeyMissing[lang] : adv.errFailed[lang]
         );
         return;
       }
-      setAuditResult(data);
+      setAuditResult(res.data);
     } catch {
       setAuditError(adv.errFailed[lang]);
     } finally {

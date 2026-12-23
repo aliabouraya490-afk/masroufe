@@ -43,14 +43,60 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 const MAX_BASE64_LENGTH = 8 * 1024 * 1024; // ~6 MB decoded media limit
 
 function readFirebaseApiKey(): string | null {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
-    return typeof parsed.apiKey === 'string' && parsed.apiKey.length > 0 ? parsed.apiKey : null;
-  } catch {
-    return null;
+  const candidates = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+      if (typeof parsed.apiKey === 'string' && parsed.apiKey.length > 0) {
+        return parsed.apiKey;
+      }
+    } catch {
+      // try next candidate
+    }
   }
+  return null;
+}
+
+function extractInteractionText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const obj = interaction as {
+    output_text?: unknown;
+    steps?: Array<{ content?: Array<{ type?: string; text?: string }> | string; output?: unknown }>;
+  };
+  if (typeof obj.output_text === 'string' && obj.output_text.trim().length > 0) {
+    return obj.output_text.trim();
+  }
+  if (Array.isArray(obj.steps)) {
+    const parts: string[] = [];
+    for (const step of obj.steps) {
+      if (typeof step.content === 'string' && step.content.trim()) {
+        parts.push(step.content.trim());
+      } else if (Array.isArray(step.content)) {
+        for (const item of step.content) {
+          if (item && typeof item.text === 'string' && item.text.trim()) {
+            parts.push(item.text.trim());
+          }
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join('\n').trim();
+  }
+  return '';
+}
+
+function stripJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+  }
+  return trimmed;
 }
 
 async function verifyFirebaseBearerToken(req: Request): Promise<string | null> {
@@ -60,7 +106,10 @@ async function verifyFirebaseBearerToken(req: Request): Promise<string | null> {
   if (!idToken || idToken.length > 4096) return null;
 
   const apiKey = readFirebaseApiKey();
-  if (!apiKey) return null;
+  if (!apiKey) {
+    console.error('verifyFirebaseBearerToken: firebase-applet-config.json apiKey missing');
+    return null;
+  }
 
   try {
     const resp = await fetch(
@@ -71,11 +120,15 @@ async function verifyFirebaseBearerToken(req: Request): Promise<string | null> {
         body: JSON.stringify({ idToken }),
       }
     );
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      console.error('verifyFirebaseBearerToken: lookup failed with status', resp.status);
+      return null;
+    }
     const data = (await resp.json()) as { users?: Array<{ localId?: string }> };
     const uid = data.users?.[0]?.localId;
     return typeof uid === 'string' && uid.length > 0 ? uid : null;
-  } catch {
+  } catch (err) {
+    console.error('verifyFirebaseBearerToken error:', err instanceof Error ? err.message : String(err));
     return null;
   }
 }
@@ -488,13 +541,13 @@ async function startServer() {
         },
       });
 
-      const rawText = interaction.output_text?.trim();
+      const rawText = extractInteractionText(interaction);
       if (!rawText) {
         res.status(502).json({ error: 'EMPTY_MODEL_RESPONSE' });
         return;
       }
 
-      const parsed = JSON.parse(rawText) as {
+      const parsed = JSON.parse(stripJsonFences(rawText)) as {
         healthScore?: unknown;
         headline?: unknown;
         monthlyLeakTotal?: unknown;
@@ -698,17 +751,30 @@ async function startServer() {
       : '';
 
     try {
-      const interaction = await ai.interactions.create({
+      const promptInput = `Financial snapshot:\n${safeSnapshot}\n\n${safeHistory ? `Recent conversation:\n${safeHistory}\n\n` : ''}User question:\n${question}`;
+      const sysPrompt = `You are Mizan's senior personal finance advisor. Answer the user's question strictly using the provided real financial snapshot (currency, monthly income, expenses, remaining cash, safe daily limit, wallets, debts, goals, assets, top categories, upcoming bills, health score). Be direct, honest, practical, and concise (3-6 short sentences or crisp bullets). Quote exact figures from the snapshot when helpful. Never invent numbers that are not in the snapshot. Always reply strictly in ${langLabel}.`;
+
+      let interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
-        system_instruction: `You are Mizan's senior personal finance advisor. Answer the user's question strictly using the provided real financial snapshot (currency, monthly income, expenses, remaining cash, safe daily limit, wallets, debts, goals, assets, top categories, upcoming bills, health score). Be direct, honest, practical, and concise (3-6 short sentences or crisp bullets). Quote exact figures from the snapshot when helpful. Never invent numbers that are not in the snapshot. Always reply strictly in ${langLabel}.`,
-        input: `Financial snapshot:\n${safeSnapshot}\n\n${safeHistory ? `Recent conversation:\n${safeHistory}\n\n` : ''}User question:\n${question}`,
+        system_instruction: sysPrompt,
+        input: promptInput,
         generation_config: {
           thinking_level: 'low',
         },
       });
 
-      const reply = interaction.output_text?.trim();
+      let reply = extractInteractionText(interaction);
+      if (!reply) {
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          store: false,
+          system_instruction: sysPrompt,
+          input: [{ type: 'text', text: promptInput }],
+        });
+        reply = extractInteractionText(interaction);
+      }
+
       if (!reply) {
         res.status(502).json({ error: 'EMPTY_MODEL_RESPONSE' });
         return;
@@ -718,7 +784,7 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'ADVISOR_CHAT_FAILED';
       console.error('Advisor chat error:', message);
-      res.status(502).json({ error: 'ADVISOR_CHAT_FAILED' });
+      res.status(502).json({ error: 'ADVISOR_CHAT_FAILED', detail: message.slice(0, 180) });
     }
   });
 
@@ -839,8 +905,23 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    app.get('/manifest.webmanifest', (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distPath, 'manifest.webmanifest'));
+    });
+    app.get('/sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Service-Worker-Allowed', '/');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distPath, 'sw.js'));
+    });
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'NOT_FOUND' });
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
